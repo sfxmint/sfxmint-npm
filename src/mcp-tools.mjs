@@ -148,7 +148,11 @@ export const LIBRARY_TOOLS = [
             "sci-fi-game",
             "card-game",
             "tower-defense",
-            "survival-crafting"
+            "survival-crafting",
+            "fps-shooter",
+            "medieval-combat",
+            "racing-game",
+            "fighting-game"
           ],
           "description": "Set id (default ui-crisp). Includes acoustic-drum-kit, animal-calls and dungeon-traps alongside the UI and scenario sets listed in the enum."
         }

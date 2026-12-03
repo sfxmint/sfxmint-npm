@@ -33,6 +33,11 @@ const FLAGS_WITH_VALUE = new Set([
   "category",
   "max-duration-ms",
   "loop",
+  "user",
+  "group",
+  "luau",
+  "map",
+  "roblox-origin",
 ]);
 
 function parseArgs(argv) {
@@ -49,7 +54,9 @@ function parseArgs(argv) {
       flags.set(name, inline);
     } else if (FLAGS_WITH_VALUE.has(name)) {
       const value = argv[++i];
-      if (value === undefined) throw new Error(`--${name} needs a value`);
+      if (value === undefined || value.startsWith("--")) {
+        throw new Error(`--${name} needs a value`);
+      }
       flags.set(name, value);
     } else {
       flags.set(name, true);
@@ -65,6 +72,7 @@ const HELP = `sfxmint ${version} — free CC0 sound effects for apps and games
   npx sfxmint search "glass break"       free text when no role fits
   npx sfxmint list roles                 browse roles (or: list sets)
   npx sfxmint mcp                        the same library as a local MCP server (stdio)
+  npx sfxmint roblox-upload assets/sfx   upload local audio to Roblox Open Cloud → SoundConfig.luau
 
 Options
   --out <dir>          where files land            (default: public/sounds)
@@ -86,6 +94,17 @@ Search only
 MCP
   sfxmint mcp          stdio server for Claude Code, Cursor, Cline and other agents:
                        search_sounds, get_role_sound, get_sound, get_sound_set (search with no key).
+
+Roblox Open Cloud upload
+  sfxmint roblox-upload [dir] --user <userId> | --group <groupId>
+                       uploads local .mp3/.ogg/.wav/.flac files straight to apis.roblox.com using
+                       ROBLOX_OPEN_CLOUD_KEY (stays local, never sent to sfxmint.com), skips files
+                       already uploaded (by SHA-256), and writes SoundConfig.luau.
+  --user <id>          Roblox user ID (or ROBLOX_USER_ID)
+  --group <id>         Roblox group ID (or ROBLOX_GROUP_ID)
+  --luau <path>        where SoundConfig.luau lands (default: <dir>/SoundConfig.luau; --no-luau skips)
+  --map <path>         SHA-256 dedupe map           (default: <dir>/roblox-assets.json)
+  --dry-run            show what would upload without spending Roblox upload slots
 
 Everything is CC0 1.0: commercial use, no attribution.
 Searching needs no key or signup (20 lookups a day). Downloads take SFXMINT_API_KEY, a free
@@ -139,6 +158,80 @@ async function main() {
     await serveStdio(
       createMcpServer({ origin, internal: process.env.SFXMINT_INTERNAL === "1", version }),
     );
+    return;
+  }
+
+  if (command === "roblox-upload") {
+    const { parseCreator, parseRobloxOrigin, uploadRobloxDir } = await import("../src/roblox.mjs");
+    const asJson = flags.has("json");
+    const dir = positional[1] ?? flags.get("out") ?? "assets/sfx";
+    const creator = parseCreator({
+      userId: flags.get("user") ?? process.env.ROBLOX_USER_ID,
+      groupId: flags.get("group") ?? process.env.ROBLOX_GROUP_ID,
+    });
+    const robloxOrigin = parseRobloxOrigin(flags.get("roblox-origin"));
+    const luauPath = flags.has("no-luau") ? false : flags.get("luau");
+    const res = await uploadRobloxDir({
+      dir,
+      creator,
+      apiKey: process.env.ROBLOX_OPEN_CLOUD_KEY?.trim(),
+      mapPath: flags.get("map"),
+      luauPath,
+      origin: robloxOrigin,
+      dryRun: flags.has("dry-run"),
+      force: flags.has("force"),
+    });
+    if (asJson) {
+      process.stdout.write(
+        JSON.stringify(
+          {
+            dir: res.dir,
+            creator: res.creator,
+            dry_run: res.dryRun,
+            map: res.mapPath,
+            luau: res.luauPath,
+            uploaded: res.uploaded,
+            resumed: res.resumed,
+            skipped: res.skipped,
+            ...(res.failed ? { failed: res.failed } : {}),
+          },
+          null,
+          2,
+        ) + "\n",
+      );
+      if (res.failed) process.exitCode = 1;
+      return;
+    }
+    const where = relative(process.cwd(), res.dir) || ".";
+    const verb = res.dryRun ? "would upload" : "uploaded";
+    const resumePart = res.resumed.length ? `, ${res.resumed.length} ${res.dryRun ? "would resume" : "resumed"}` : "";
+    process.stdout.write(
+      `\n  ${res.uploaded.length} ${verb}${resumePart}, ${res.skipped.length} unchanged (skipped) from ${where}/\n\n`,
+    );
+    for (const u of res.uploaded) {
+      const id = u.soundId ?? `(${formatSize(u.bytes ?? 0)})`;
+      process.stdout.write(`  + ${u.file.padEnd(24)} ${u.key.padEnd(18)} ${id}\n`);
+    }
+    for (const r of res.resumed) {
+      process.stdout.write(`  ~ ${r.file.padEnd(24)} ${r.key.padEnd(18)} ${r.soundId ?? r.operationPath}\n`);
+    }
+    for (const s of res.skipped) {
+      process.stdout.write(`  = ${s.file.padEnd(24)} ${s.key.padEnd(18)} ${s.soundId ?? `(same as ${s.duplicateOf})`}\n`);
+    }
+    if (!res.dryRun && (res.uploaded.length > 0 || res.resumed.length > 0 || res.skipped.length > 0)) {
+      process.stdout.write(`\n  Map:  ${relative(process.cwd(), res.mapPath)}\n`);
+      if (res.luauPath) {
+        process.stdout.write(`  Luau: ${relative(process.cwd(), res.luauPath)}\n`);
+      }
+    }
+    if (res.failed) {
+      process.stderr.write(`\n  Stopped on ${res.failed.file}: ${res.failed.message}\n`);
+      if (res.uploaded.length + res.resumed.length > 0) {
+        process.stderr.write(`  Saved ${res.uploaded.length + res.resumed.length} completed upload(s) to ${relative(process.cwd(), res.mapPath)}. Re-run to resume.\n`);
+      }
+      process.exitCode = 1;
+    }
+    process.stdout.write("\n");
     return;
   }
 

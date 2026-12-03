@@ -47,6 +47,7 @@ npx sfxmint add --set platformer      # a whole kit; takes SFXMINT_API_KEY (3 so
 npx sfxmint search "glass break"      # free text when no role fits
 npx sfxmint list roles                # browse (or: list sets)
 npx sfxmint mcp                       # the library as a local MCP server (below)
+npx sfxmint roblox-upload assets/sfx --user <USER_ID>  # upload local SFX to Roblox Open Cloud → SoundConfig.luau
 ```
 
 | Option | |
@@ -124,11 +125,22 @@ With `"env": { "SFXMINT_API_KEY": "sfx_live_…" }` in that block, every call ca
 - **Use has an allowance.** Without a key: 20 lookups and tool calls a day per network, and no downloads. Set `SFXMINT_API_KEY` to a free account's key for 100 calls and 3 different sound downloads a day, the website and the API together (a second format or a retry of one is not counted again); download credits on the account (one a sound, never expiring) go past the limits, one credit a sound in every format. Free downloads are WAV or MP3 alike, counted by sound, not format. Past a limit a file answers `429 download_limit` and a call `429 call_limit`; without a key, the download refusal carries a link and a short code (`/c/<code>`): sign in there and press Connect, and the agent picks up a key for your account (`check_connect`, or the refusal's `poll_url`) to keep in `.env`; the CLI keeps the files it already got, stops, and prints the limit message and what is left. Listening to an MP3 in a browser is never counted (a WAV fetched to listen is a download), and the manifest keeps each file's permanent address, never a signed one.
 - **A set can be short a role, and a role can have no file that passes its checks yet.** Either way the CLI downloads the rest and tells you which event has no file yet, rather than failing the whole kit or leaving you to discover it in production.
 
+## Roblox Studio upload (Open Cloud)
+
+If you build in Roblox Studio / Rojo, `roblox-upload` uploads local `.mp3`, `.ogg`, `.wav` or `.flac` files directly from your machine to Roblox's Open Cloud Assets API, deduplicates by SHA-256 so you never burn monthly upload slots twice, and generates a typed `SoundConfig.luau` module with the real `rbxassetid://` IDs:
+
+```bash
+export ROBLOX_OPEN_CLOUD_KEY="…"   # Windows PowerShell: $env:ROBLOX_OPEN_CLOUD_KEY="…"
+npx sfxmint roblox-upload assets/sfx --user 12345678 --luau src/shared/SoundConfig.luau
+```
+
+Use `--group <groupId>` for group-owned experiences, and `--dry-run` to preview what would upload before spending any quota. Your `ROBLOX_OPEN_CLOUD_KEY` goes only to `apis.roblox.com` and never touches `sfxmint.com`. Guide: https://sfxmint.com/guides/roblox-studio-sound-effects
+
 ## Also available
 
 The same library as a remote [MCP server](https://github.com/sfxmint/sfxmint-mcp) (`https://sfxmint.com/mcp`), or a plain [JSON API](https://sfxmint.com/api/docs): search with no key, download with a free one.
 
-**When the library has no fit**, list the sound as missing in your project, or have it made. With `SFXMINT_API_KEY` set, the MCP server also lists `generate_sound` and `get_generation`; `POST https://sfxmint.com/api/v1/orders` does the same over HTTP, and [AI Studio](https://sfxmint.com/studio) on the website. Making a sound uses the account's download credits: 2 a take for every 5 seconds started, and a take that fails costs nothing. Takes come as WAV (16-bit stereo, 44.1 kHz, or 48 kHz with `sample_rate: 48000`, same price), MP3 and OGG. Made sounds are not CC0: use them in your own projects, commercial or not, but don't redistribute them as sound files. The `add` and `search` commands never generate; `search` needs no key, `add` downloads with `SFXMINT_API_KEY`, and both send the key only when it is set, so their calls show in your usage.
+**When the library has no fit**, list the sound as missing in your project, or have it made. With `SFXMINT_API_KEY` set, the MCP server also lists `generate_sound` and `get_generation`; `POST https://sfxmint.com/api/v1/orders` does the same over HTTP, and [AI Studio](https://sfxmint.com/studio) on the website. Making a sound uses the AI-made sounds in the account's pack, counted apart from its library downloads: one a take for every 5 seconds started, and a take that fails costs nothing. Takes come as WAV (16-bit stereo, 44.1 kHz, or 48 kHz with `sample_rate: 48000`, same price), MP3 and OGG. Made sounds are not CC0: use them in your own projects, commercial or not, but don't redistribute them as sound files. The `add` and `search` commands never generate; `search` needs no key, `add` downloads with `SFXMINT_API_KEY`, and both send the key only when it is set, so their calls show in your usage.
 
 ## License
 

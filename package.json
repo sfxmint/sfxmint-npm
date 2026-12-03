@@ -1,6 +1,6 @@
 {
   "name": "sfxmint",
-  "version": "0.2.16",
+  "version": "0.3.0",
   "description": "Add free CC0 sound effects to a web app or game by role name. CLI downloads verified files into your project; a tiny runtime handles autoplay unlock, preload and mute; `sfxmint mcp` serves the library to coding agents over stdio. Free to try with no API key.",
   "mcpName": "com.sfxmint/sounds",
   "type": "module",
@@ -30,7 +30,10 @@
     "mcp-server",
     "model-context-protocol",
     "claude",
-    "cursor"
+    "cursor",
+    "roblox",
+    "roblox-studio",
+    "luau"
   ],
   "bin": {
     "sfxmint": "bin/sfxmint.mjs"
