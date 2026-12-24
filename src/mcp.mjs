@@ -5,14 +5,24 @@
 // other shapes. The four library tools need no key and are always listed from the bundled copy
 // (src/mcp-tools.mjs), whose descriptions say only what each tool does. With SFXMINT_API_KEY set,
 // calls carry it and tools/list adds the other tools the remote server offers that account
-// (generation, kits): which ones and their input schemas come from the server's live list, their
-// descriptions from the bundled copy, under the same rule and without prices.
+// (generation, kits): which ones and their input schemas come from the server's live list; known
+// account tools keep the bundled descriptions (under the directory rule and without prices), and
+// newly added remote tools are passed through with their server description and input schema.
 //
 // Transport: one JSON-RPC message per line on stdin and stdout. Nothing else is written to stdout.
 
 import { createInterface } from "node:readline";
-import { DEFAULT_ORIGIN, createFetcher, parseOrigin } from "./api.mjs";
+import { CLI_VERSION, DEFAULT_ORIGIN, createFetcher, parseOrigin } from "./api.mjs";
 import { ACCOUNT_DESCRIPTIONS, LIBRARY_TOOLS, LIBRARY_TOOL_NAMES } from "./mcp-tools.mjs";
+import {
+  LOCAL_TOOLS,
+  LOCAL_TOOL_NAMES,
+  VIDEO_PATH_TOOLS,
+  VIDEO_UPLOAD_TIMEOUT_MS,
+  augmentRemoteTool,
+  callLocalTool,
+  resolveVideoPathArgs,
+} from "./local-tools.mjs";
 
 export { LIBRARY_TOOLS };
 
@@ -23,18 +33,54 @@ const CALL_TIMEOUT_MS = 60000;
 
 // The remote handshake's library guidance (worker/routes/mcp.ts), with what this server lists.
 export const INSTRUCTIONS =
-  "SFXMint is an optional free CC0 sound effects library for apps and games, with MP3/WAV file URLs; searching needs no API key, downloads take a free account's key. Without a key: 20 lookups and tool calls a day per network and no downloads; with a free account's API key (the user makes one free at sfxmint.com/key, no card), 100 calls and 3 different sound downloads a day, the website and the API together; download credits (one a sound in every format, never expiring) go past the limits (file URLs then carry a signed g= parameter, good for 48 hours). Past a limit the answer is a 429, download_limit or call_limit, whose message says what to do: pass it on to the user word for word, its link included, and do not retry from another address; never pay yourself. A keyless download_limit carries a connect link and code: show them to the user as they are, end your turn, and when they reply that they connected call check_connect once. Free downloads are WAV or MP3 alike, counted by sound, not format. Listening to an MP3 in a browser is never counted; a WAV fetched to listen counts as a download. Choose tools by task: get_role_sound for a named event, get_sound_set for multiple events, search_sounds for a description or a gap. When choosing sounds for several events (a whole app or game), first give the user a listening page (create_listen_page: about three candidates an event, your pick first) and wait until they say they are done; then get_picks and download what they picked. If the user says “you decide”, download your picks directly. These are task branches, not a fixed sequence. Use the library only where it helps; other task-permitted sources or local synthesis may be combined with library files. Hard duration, loop and format requirements are met by every search result and closest sound. When search_sounds has no full match, judge its closest sounds (missing_terms) yourself and let the user listen; near_matches fail a condition, and match scores are ranking evidence only. Download selected files into the project and retain originals, source URLs, license and hashes; a SOUNDS.md listing each file with its page_url (not a file URL with g=) keeps the source visible in the repository. SFXMint sounds are AI-generated: a game shipped on Steam or itch.io discloses that (https://sfxmint.com/guides/steam-ai-disclosure-sound-effects); say so in SOUNDS.md. Task-permitted processing requires a recipe and output SHA256, renewed file checks and a listening check. Verify event playback, first-interaction unlock, mute, volume and offline use, and let the user judge the result in context. get_sound provides exact file metadata. When none of the closest sounds suits, or you install one as a stand-in, tell the user in your final reply which sound the library lacks, one line each, and call a stand-in a stand-in. List those sounds under a Missing heading in SOUNDS.md, so the gap stays visible in the repository. New sound generation is no longer available through SFXMint. Do not use paid services without task authorization.";
+  "SFXMint is an optional free CC0 sound effects library for apps and games, with MP3/WAV file URLs; searching needs no API key, downloads take a free account's key. Without a key: 20 lookups and tool calls a day per network and no downloads; with a free account's API key (the user makes one free at sfxmint.com/key, no card), 100 calls and 3 different sound downloads a day (the website and the API together), up to 10 a month via API/MCP; download credits (one a sound in every format, never expiring) go past the limits (file URLs then carry a signed g= parameter, good for 48 hours). Past a limit the answer is a 429, download_limit or call_limit (or download_limit_notice on a tool result), whose message says what to do: pass it on to the user word for word, its link included, and do not retry from another address; never pay yourself. When downloading files with curl, do not use -f/--fail without checking a 429 response body or X-SFXMint-Pay-Url header so you never lose the user's pay_url. A keyless download_limit carries a connect link and code: show them to the user as they are, end your turn, and when they reply that they connected call check_connect once. Free downloads are WAV or MP3 alike, counted by sound, not format. Listening to an MP3 in a browser is never counted; a WAV fetched to listen counts as a download. Choose tools by task: get_role_sound for a named event, get_sound_set for multiple events, search_sounds for a description or a gap. For 1–3 sound events, you may download your single best pick per event directly (never download multiple candidates for the same event) so the user hears them in context without wasting credits. When choosing sounds for 4 or more events (a whole app or game), first give the user a listening page (create_listen_page: about three candidates an event, your pick first — zero credits spent while previewing) and tell them they can either pick on the page and press Done, or simply reply in chat (“go ahead” / “use your picks”) to download one recommended sound per event without leaving the editor; then get_picks and download what they picked (confirm the exact count first before spending 10+ paid download credits at once). If the user says “you decide”, download your picks directly (one per event). These are task branches, not a fixed sequence. Use the library only where it helps; other task-permitted sources or local synthesis may be combined with library files. Hard duration, loop and format requirements are met by every search result and closest sound. When search_sounds has no full match, judge its closest sounds (missing_terms) yourself and let the user listen; near_matches fail a condition, and match scores are ranking evidence only. Download selected files into the project and retain originals, source URLs, license and hashes; a SOUNDS.md listing each file with its page_url (not a file URL with g=) keeps the source visible in the repository. SFXMint sounds are AI-generated: a game shipped on Steam or itch.io discloses that (https://sfxmint.com/guides/steam-ai-disclosure-sound-effects); say so in SOUNDS.md. Task-permitted processing requires a recipe and output SHA256, renewed file checks and a listening check. Verify event playback, first-interaction unlock, mute, volume and offline use, and let the user judge the result in context. get_sound provides exact file metadata. Use batch_search_sounds to search 2–25 SFX and BGM events in one call with ready-to-use listen_events_draft and gap_pack_draft; create_listen_page accepts SFX slugs, bgm:<track_id> tracks, and (with an API key) account-owned order:<order_id> or 1-based order:<order_id>:<take> AI takes. When none of the closest sounds suits, or you install one as a stand-in, tell the user in your final reply which sound the library lacks, one line each, and call a stand-in a stand-in. List those sounds under a Missing heading in SOUNDS.md, so the gap stays visible in the repository. Beyond the free CC0 library, without an API key this server lists only the library tools; AI generation tools (custom sound effects, batch sound packs, voice and narration, looping ambience, instrumental background music, and video audio) become available with an SFXMint API key (SFXMINT_API_KEY) on an account with AI-made sounds, or on the website at https://sfxmint.com/studio. Do not use paid services without task authorization.";
+
+function isValidRemoteTool(tool) {
+  if (!tool || typeof tool !== "object" || Array.isArray(tool)) return false;
+  if (typeof tool.name !== "string" || !tool.name.trim() || tool.name !== tool.name.trim()) return false;
+  if (!tool.inputSchema || typeof tool.inputSchema !== "object" || Array.isArray(tool.inputSchema)) return false;
+  if (tool.inputSchema.type !== "object") return false;
+  return true;
+}
 
 function rpcError(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
 /**
- * @param {{ origin?: string | URL, apiKey?: string, internal?: boolean, version?: string, fetcher?: object }} [options]
+ * @param {{
+ *   origin?: string | URL,
+ *   apiKey?: string,
+ *   internal?: boolean,
+ *   version?: string,
+ *   fetcher?: object,
+ *   robloxOrigin?: string | URL,
+ *   robloxFetch?: typeof fetch,
+ *   robloxPollIntervalMs?: number,
+ *   robloxTimeoutMs?: number,
+ *   robloxSleep?: (ms: number) => Promise<void>,
+ *   env?: Record<string, string | undefined>,
+ * }} [options]
  */
-export function createMcpServer({ origin = DEFAULT_ORIGIN, apiKey, internal = false, version = "0.0.0", fetcher } = {}) {
-  const http = fetcher ?? createFetcher({ internal, apiKey, timeoutMs: CALL_TIMEOUT_MS });
-  const endpoint = new URL("/mcp", parseOrigin(String(origin)));
+export function createMcpServer({
+  origin = DEFAULT_ORIGIN,
+  apiKey,
+  internal = false,
+  version = CLI_VERSION ?? "0.0.0",
+  fetcher,
+  robloxOrigin,
+  robloxFetch,
+  robloxPollIntervalMs,
+  robloxTimeoutMs,
+  robloxSleep,
+  env = process.env,
+} = {}) {
+  const parsedOrigin = parseOrigin(String(origin));
+  const resolvedApiKey = apiKey !== undefined ? apiKey : (env?.SFXMINT_API_KEY ?? "");
+  const http =
+    fetcher ??
+    createFetcher({ internal, apiKey: resolvedApiKey, version, origin: parsedOrigin, timeoutMs: CALL_TIMEOUT_MS });
+  const endpoint = new URL("/mcp", parsedOrigin);
   endpoint.searchParams.set("via", http.via);
   let nextId = 1;
   let listed = null;
@@ -49,20 +95,27 @@ export function createMcpServer({ origin = DEFAULT_ORIGIN, apiKey, internal = fa
   }
 
   async function listTools() {
-    if (!http.hasKey) return LIBRARY_TOOLS;
+    if (!http.hasKey) return [...LIBRARY_TOOLS, ...LOCAL_TOOLS];
     if (listed) return listed;
     try {
       const tools = (await remote("tools/list", {}, LIST_TIMEOUT_MS))?.tools;
       if (Array.isArray(tools)) {
-        const account = tools
-          .filter((tool) => !LIBRARY_TOOL_NAMES.has(tool?.name) && Object.hasOwn(ACCOUNT_DESCRIPTIONS, tool?.name))
-          .map((tool) => ({ ...tool, description: ACCOUNT_DESCRIPTIONS[tool.name] }));
-        return (listed = [...LIBRARY_TOOLS, ...account]);
+        const seen = new Set([...LIBRARY_TOOL_NAMES, ...LOCAL_TOOL_NAMES]);
+        const account = [];
+        for (const tool of tools) {
+          if (!isValidRemoteTool(tool) || seen.has(tool.name)) continue;
+          seen.add(tool.name);
+          const described = Object.hasOwn(ACCOUNT_DESCRIPTIONS, tool.name)
+            ? { ...tool, description: ACCOUNT_DESCRIPTIONS[tool.name] }
+            : tool;
+          account.push(augmentRemoteTool(described));
+        }
+        return (listed = [...LIBRARY_TOOLS, ...account, ...LOCAL_TOOLS]);
       }
     } catch {
       // Offline or the server is down: the library tools still work once it answers again.
     }
-    return LIBRARY_TOOLS;
+    return [...LIBRARY_TOOLS, ...LOCAL_TOOLS];
   }
 
   /** With a key the remote handshake names what the account can do; without one, the library text. */
@@ -81,8 +134,28 @@ export function createMcpServer({ origin = DEFAULT_ORIGIN, apiKey, internal = fa
   async function callTool(params) {
     const name = params?.name;
     if (typeof name !== "string" || !name) throw rpcError(-32602, "tools/call needs a tool name");
+    if (LOCAL_TOOL_NAMES.has(name)) {
+      return callLocalTool(name, params.arguments ?? {}, {
+        env,
+        robloxOrigin,
+        fetchImpl: robloxFetch,
+        pollIntervalMs: robloxPollIntervalMs,
+        timeoutMs: robloxTimeoutMs,
+        sleep: robloxSleep,
+      });
+    }
+    let forwardedArgs = params.arguments ?? {};
+    if (Object.hasOwn(VIDEO_PATH_TOOLS, name)) {
+      const prepared = await resolveVideoPathArgs(name, forwardedArgs, {
+        http,
+        origin: parsedOrigin,
+        uploadTimeoutMs: VIDEO_UPLOAD_TIMEOUT_MS,
+      });
+      if (!prepared.ok) return prepared.result;
+      forwardedArgs = prepared.arguments;
+    }
     try {
-      return await remote("tools/call", { name, arguments: params.arguments ?? {} });
+      return await remote("tools/call", { name, arguments: forwardedArgs });
     } catch (err) {
       // The remote server's own refusal (unknown tool, invalid arguments) reaches the client as it is.
       if (err.remote) throw rpcError(err.remote.code ?? -32603, err.remote.message ?? "Remote error");

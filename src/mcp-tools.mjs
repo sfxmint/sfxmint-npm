@@ -47,6 +47,175 @@ export const LIBRARY_TOOLS = [
     }
   },
   {
+    "name": "search_music",
+    "description": "Searches the SFXMint public library of free CC0 1.0 instrumental background music for games and videos by query, collection, audience, mood, BPM range, and seamless loop availability. Returns direct 48 kHz Loop WAV, Full WAV, and MP3 download URLs with BPM, musical key, duration, loop length, and loudness metadata, no attribution required. Free downloads are WAV or MP3 alike, counted by track, not format.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Optional concise English keywords for genre, mood, instrument, or scene, e.g. '8-bit boss battle', 'chill lofi lobby', 'upbeat corporate tech', 'horror drone'."
+        },
+        "collection": {
+          "type": "string",
+          "enum": [
+            "8-bit-chiptune",
+            "boss-battle",
+            "horror-dark",
+            "game-menu-lobby",
+            "fantasy-rpg",
+            "cozy-casual",
+            "scifi-cyberpunk",
+            "action-racing",
+            "victory-stingers",
+            "upbeat-corporate",
+            "calm-ambient",
+            "cinematic-tension",
+            "lofi-vlog",
+            "sad-emotional",
+            "funny-meme",
+            "phonk-trap-shorts",
+            "christmas-holiday"
+          ],
+          "description": "Optional curated music collection slug."
+        },
+        "audience": {
+          "type": "string",
+          "enum": [
+            "game",
+            "video"
+          ],
+          "description": "Optional audience filter: game (looping gameplay/menu/boss/RPG tracks) or video (corporate/calm/cinematic/vlog/shorts tracks)."
+        },
+        "mood": {
+          "type": "string",
+          "description": "Optional mood filter such as 'upbeat', 'calm', 'dark', 'epic', 'chill', 'tense', 'cozy', 'sad'."
+        },
+        "bpm_min": {
+          "type": "number",
+          "description": "Optional minimum tempo in BPM."
+        },
+        "bpm_max": {
+          "type": "number",
+          "description": "Optional maximum tempo in BPM."
+        },
+        "loop_only": {
+          "type": "boolean",
+          "description": "When true, return only tracks with a verified seamless Loop WAV."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results (default 10, max 50)."
+        }
+      }
+    }
+  },
+  {
+    "name": "batch_search_sounds",
+    "description": "Searches 2–25 sound effect and background music events in one batch call (2–8 events without an API key; up to 25 with a valid API key) over the SFXMint free CC0 libraries, returning per-event matches, closest candidates, missing terms, a coverage summary, listening-page event drafts, and gap prompt drafts for custom SFX. Each event specifies a unique key, concise English query, optional kind ('sfx' or 'music'), and optional category, collection, audience, mood, duration, loop, format, and limit filters. Weighted against call limits by batch size. Free downloads are WAV or MP3 alike, counted by sound or track, not format.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "events": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 25,
+          "description": "2–25 sound or music events to search in a single batch (2–8 without an API key; up to 25 with a valid API key).",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "description": "Unique non-empty event identifier (1–60 chars, e.g. 'jump', 'coin_pickup', 'boss_bgm')."
+              },
+              "query": {
+                "type": "string",
+                "description": "Concise English search terms for this event, e.g. 'coin pickup', 'sword slash', 'boss battle'."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "sfx",
+                  "music"
+                ],
+                "description": "Asset kind to search: 'sfx' (default) for sound effects or 'music' for free CC0 background music."
+              },
+              "category": {
+                "type": "string",
+                "description": "Optional SFX category slug (when kind is 'sfx'): ui, retro-game, transition, impact, ambience, water, fire-electric, footsteps, door, mechanical, paper-fabric, glass, animal, crowd, cartoon, magic-scifi, horror, feedback, instrument, office, human, vehicle, household"
+              },
+              "collection": {
+                "type": "string",
+                "enum": [
+                  "8-bit-chiptune",
+                  "boss-battle",
+                  "horror-dark",
+                  "game-menu-lobby",
+                  "fantasy-rpg",
+                  "cozy-casual",
+                  "scifi-cyberpunk",
+                  "action-racing",
+                  "victory-stingers",
+                  "upbeat-corporate",
+                  "calm-ambient",
+                  "cinematic-tension",
+                  "lofi-vlog",
+                  "sad-emotional",
+                  "funny-meme",
+                  "phonk-trap-shorts",
+                  "christmas-holiday"
+                ],
+                "description": "Optional curated music collection slug (when kind is 'music')."
+              },
+              "audience": {
+                "type": "string",
+                "enum": [
+                  "game",
+                  "video"
+                ],
+                "description": "Optional music audience filter (when kind is 'music'): 'game' or 'video'."
+              },
+              "mood": {
+                "type": "string",
+                "description": "Optional music mood filter (when kind is 'music'), e.g. 'upbeat', 'calm', 'dark', 'epic', 'chill'."
+              },
+              "max_duration_ms": {
+                "type": "number",
+                "description": "Optional hard maximum sound length in milliseconds (when kind is 'sfx')."
+              },
+              "loop": {
+                "type": "boolean",
+                "description": "Optional loop filter: for 'sfx' require (true) or exclude (false) prepared loop metadata; for 'music' require a verified seamless Loop WAV when true."
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "wav",
+                  "mp3",
+                  "ogg"
+                ],
+                "description": "Optional SFX delivery format (when kind is 'sfx')."
+              },
+              "limit": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 5,
+                "description": "Max candidates per event (1–5, default 3)."
+              }
+            },
+            "required": [
+              "key",
+              "query"
+            ]
+          }
+        }
+      },
+      "required": [
+        "events"
+      ]
+    }
+  },
+  {
     "name": "get_role_sound",
     "description": "Returns a sound for a named event or interaction in an app or game — a button click, purchase success, error beep, level-up, dialogue blip, notification. The role is plain words: role ids (click, success, purchase-success, dialogue-blip, notification…) and common aliases (button click, ka-ching, jump scare, text blip…) are accepted. Returns a qualified candidate for that role when one satisfies the requested constraints, with MP3 and WAV URLs, 2-3 alternates and the family page for browsing more. Free downloads are WAV or MP3 alike, counted by sound, not format. Optional style: crisp (short, bright, dry), soft (darker, gentler), spacious (reverb, longer tail), balanced (default: most typical). Unknown roles return not_found with the full role list; GET https://sfxmint.com/api/v1/roles lists roles with aliases.",
     "inputSchema": {
@@ -152,7 +321,15 @@ export const LIBRARY_TOOLS = [
             "fps-shooter",
             "medieval-combat",
             "racing-game",
-            "fighting-game"
+            "fighting-game",
+            "roblox-game",
+            "youtube-shorts",
+            "stealth-game",
+            "zombie-survival",
+            "cozy-farming",
+            "sports-game",
+            "boss-fight",
+            "roblox-emotes"
           ],
           "description": "Set id (default ui-crisp). Includes acoustic-drum-kit, animal-calls and dungeon-traps alongside the UI and scenario sets listed in the enum."
         }
@@ -161,7 +338,7 @@ export const LIBRARY_TOOLS = [
   },
   {
     "name": "create_listen_page",
-    "description": "Makes a listening page on SFXMint for sounds chosen for several events of one app or game: the candidates grouped by event, about three each, the recommended one picked first. The person opens the page's link, plays each sound, picks one per event, can leave a note on each and presses Done. The page works for 24 hours; with an API key, only that key's account reads the picks back.",
+    "description": "Makes a listening page on SFXMint for audio chosen for several events of one app or game: candidates grouped by event, about three each, the recommended one picked first. Accepts static CC0 SFX slugs, free CC0 BGM refs (bgm:<track_id>), and with an API key the account's own delivered AI takes (order:<order_id>, expanding up to 3 done takes, or 1-based order:<order_id>:<take>). The person opens the page's link, plays each sound, picks one per event, can leave a note on each and presses Done. The page works for 24 hours; with an API key, only that key's account reads the picks back.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -188,7 +365,7 @@ export const LIBRARY_TOOLS = [
                 "items": {
                   "type": "string"
                 },
-                "description": "1–5 sound slugs to choose from"
+                "description": "1–5 candidate refs: SFX slug, bgm:<track_id> (free BGM), or with an API key order:<order_id> / 1-based order:<order_id>:<take> (account-owned delivered AI take)"
               },
               "recommended": {
                 "type": "string",
@@ -210,7 +387,7 @@ export const LIBRARY_TOOLS = [
   },
   {
     "name": "get_picks",
-    "description": "Reads back the picks of a listening page made with an API key: for each event the sound the person chose and their note, whether they pressed Done, and what downloading each costs today (downloaded today, kept with credits, within the day's free downloads, a download credit, or past both, with a payment link for the person).",
+    "description": "Reads back the picks of a listening page made with an API key: for each event the audio ref the person chose, their note, download URLs, whether they pressed Done, and what downloading each costs today (downloaded today, kept with credits, within the day's free downloads, a download credit, past both with a payment link, or generated for an already paid AI take).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -240,6 +417,14 @@ export const LIBRARY_TOOLS = [
       ]
     },
     "readOnly": false
+  },
+  {
+    "name": "get_account",
+    "description": "Checks whether this connection carries a valid SFXMint API key and returns remaining AI-made sounds and library download allowances. Read-only and uncharged; without a key it returns keys_url and buy_url.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
   }
 ].map(({ readOnly = true, ...tool }) => ({ ...tool, annotations: { readOnlyHint: readOnly, destructiveHint: false, openWorldHint: false } }));
 
@@ -247,16 +432,29 @@ export const LIBRARY_TOOL_NAMES = new Set(LIBRARY_TOOLS.map((tool) => tool.name)
 
 // The tools https://sfxmint.com/mcp adds for an API key (generation, kits), listed in these words in place of the
 // server's: the same rule, and no prices, which change with the site. Their input schemas come from the server's
-// live list. A tool without an entry here is not listed; scripts/test-pkg-mcp.mjs fails until it has one.
+// live list. Newer remote tools without an entry here are passed through as returned by the server so older CLI
+// installs keep working; scripts/test-pkg-mcp.mjs still requires an entry here for every tool /mcp currently offers.
 export const ACCOUNT_DESCRIPTIONS = {
   generate_sound:
-    "Makes a new sound effect from a description, for the API key's account, when the library has nothing suitable: up to four AI-generated takes as WAV (16-bit stereo, 44.1 kHz or, with sample_rate 48000, 48 kHz; signed links valid 15 minutes) with SHA-256, an MP3 through the same link with ?format=mp3, and an OGG link (ogg_url). Takes are paid with the account's credits, and a take that fails is given back; without enough it answers credits_needed with buy_url, and the user decides whether to buy. Made sounds are not CC0: the user may use them in their own projects, not redistribute them as sound files. When the takes are not ready within about 25 seconds, it returns the order id with status generating.",
+    "Makes a new sound effect from a description for games, apps or videos, for the API key's account, when the library has nothing suitable: up to four AI-generated takes (2–3 variations work well for repeated actions like footsteps, hits, shots, pickups, UI clicks and motion pops) as production-ready WAV (16-bit stereo, 44.1 kHz or, with sample_rate 48000, 48 kHz; leading silence trimmed with a 2 ms fade-in and loudness leveled to about -14 LUFS / -1 dBTP by default, controllable via trim_silence and normalize, returning measured onset_ms and lufs; signed links valid 15 minutes) with SHA-256, an MP3 through the same link with ?format=mp3, and an OGG link (ogg_url). Takes are paid with the account's credits, and a take that fails is given back; without enough it answers credits_needed with buy_url, and the user decides whether to buy. Made sounds are not CC0: the user may use them in their own projects, not redistribute them as sound files. When the takes are not ready within about 25 seconds, it returns the order id with status generating.",
+  generate_sound_pack:
+    "Makes a coordinated batch of 2–8 custom sound effects in parallel for games, apps or videos, keyed by event name with an optional shared style_hint and 1–3 variations per event. Applies default production-ready WAV post-processing (leading silence trimmed with a 2 ms fade-in and loudness leveled to about -14 LUFS / -1 dBTP, controllable via trim_silence and normalize), returning per-key signed download links (WAV, MP3 via ?format=mp3, OGG via ogg_url), measured onset_ms and lufs, and a drop-in sounds.json manifest. Takes are paid with the account's AI-made sounds in one atomic reservation, and failed takes are refunded per event; without enough credits it returns credits_needed with buy_url. Made sounds are not CC0: usable commercially in the user's own projects, not redistributed as standalone sound files. Events still running after about 25 seconds return pending_orders with their order ids.",
+  generate_voice:
+    "Makes speech, narration, video voiceovers, app spoken prompts, game announcer callouts, NPC dialogue, and short vocal barks from text in 70+ languages (up to 800 characters), using a built-in voice preset (fast WAV with trimmed leading silence and -14 LUFS / -1 dBTP leveling, plus MP3 and OGG copies), reference_order_id to lock and reuse the voice from one of this account's own previous voice orders (leveled WAV output, 0 extra lock fee), or a natural-language voice_description to design a brand-new custom voice (leveled WAV with MP3 and OGG copies — design once, then reuse via reference_order_id). Supports optional emotion cues, language selection, and 1–3 variations per call. Paid with the account's AI-made sounds, with failed takes refunded; without enough credits it returns credits_needed with buy_url. Made audio is not CC0: usable commercially in the user's own projects, not redistributed as standalone files. Pending takes return an order id with status generating.",
+  generate_voice_pack:
+    "Makes a coordinated batch of 2–15 keyed voice lines in parallel (up to 800 characters per line) for narration, video timelines, app spoken prompts, or game character dialogue, returning per-line signed download links, a cumulative timeline in milliseconds with configurable gap_ms, and a drop-in voices.json manifest. Supports built-in presets (default narrator), reference_order_id to lock a consistent character voice across every line from one of this account's own previous voice orders (leveled WAV output, 0 extra lock fee), or custom natural-language voice_description (for multi-line custom characters, design one seed line first and reuse it via reference_order_id). Billed strictly per line (1–3 variations per line) with failed takes refunded per line; without enough credits it returns credits_needed with buy_url. Made audio is not CC0: usable commercially in the user's own projects, not redistributed as standalone files. Lines still running after about 25 seconds return pending_orders with their order ids.",
   get_generation:
-    "Returns the status and kind of one of this account's sound-effect, ambience or music generations by its order id, with fresh download links for its finished takes and loop_url when a loop was made.",
+    "Returns the status and kind of one of this account's sound-effect, voice, ambience or music generations by its order id, with fresh download links for its finished takes and loop_url when a loop was made.",
   generate_ambience:
-    "Makes a continuous environmental sound bed such as rain, waves, a forest or a crowd: 30-second AI-generated CC0 WAV takes, with loop_cut and loop_url when a seamless loop was made. Requires an API key and credits. The optional enhance adapts the brief with the ambience writer. Missing access returns website_url for Studio Ambience; payment_required also includes buy_url. Pending takes return an order id and status generating.",
+    "Makes a continuous environmental sound bed such as rain, waves, a forest or a room tone: 5–30 second AI-generated stereo WAV takes with seamless loop output, MP3 and OGG copies, paid with the account's AI-made sounds; failed takes are refunded. Not CC0: usable in the user's own projects, commercially, not redistributed as standalone files. Pending takes return an order id with status generating.",
   generate_music:
-    "Makes instrumental background music (BGM), including ambient music: 30-second AI-generated CC0 WAV takes, with loop_cut and loop_url when a repeating musical loop was made. Requires an API key and credits. The optional enhance adapts the brief with the music writer. Intelligible vocals and lyrics are unsupported. Missing access returns website_url for Studio BGM; payment_required also includes buy_url. Pending takes return an order id and status generating.",
+    "Makes instrumental background music (BGM) for games, trailers and videos: ~30-second 48 kHz AI-generated stereo WAV takes with a seamless repeating loop WAV (loop_url and loop_cut), MP3 and OGG copies, paid with the account's AI-made sounds; failed takes are refunded. Instrumental only; intelligible vocals and lyrics are unsupported. Not CC0: usable in the user's own projects, commercially, not redistributed as standalone files. Pending takes return an order id with status generating.",
+  spot_video_sfx:
+    "Analyzes a gameplay or motion video clip (up to 120 seconds) to detect multi-layer sound events (ambience, movement, action, impact_ui) and matches each cue to free CC0 WAV files from the SFXMint library with trigger timestamps. Accepts an uploaded clip token (clips up to 5 MB), inline video data URL (up to 5 MB), or timestamped storyboard frames (up to 95 MB). Paid with the account's AI-made sounds; failed runs are refunded.",
+  generate_video_audio:
+    "Makes a frame-synced stereo WAV foley and ambience soundtrack directly from an uploaded video clip (up to 180 seconds and 95 MB), with optional stylistic guidance and speech preservation. Requires an upload token from the video upload endpoint and the account's AI-made sounds; failed runs are refunded. Not CC0: usable in the user's own projects, commercially, not redistributed as standalone files. Pending jobs return a job id with status running.",
+  get_video_audio:
+    "Returns the status and WAV download URL for a synchronized video soundtrack job on this account by its job id.",
   change_sound:
     "Changes one finished take of a generation this account made, as it is, from what is off in words (any language) or a named action. Returns three versions as CC0 WAV files: a light, medium and strong change, or for a loop three seams. Free: no generation is used and no plan is needed. When the words ask for a different sound rather than a change to this one, it answers no_action with a description for a new generation.",
   studio_list_link:

@@ -4,7 +4,9 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createMcpServer, INSTRUCTIONS, LIBRARY_TOOLS } from "../src/mcp.mjs";
+import { CLI_VERSION } from "../src/api.mjs";
 import { ACCOUNT_DESCRIPTIONS } from "../src/mcp-tools.mjs";
+import { LOCAL_TOOLS } from "../src/local-tools.mjs";
 import { startServer } from "./helpers.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/sfxmint.mjs", import.meta.url));
@@ -51,23 +53,25 @@ test("initialize answers locally with the library instructions when there is no 
   assert.deepEqual(reply.result.capabilities, { tools: {} });
   assert.deepEqual(reply.result.serverInfo, { name: "sfxmint", version: "9.9.9" });
   assert.equal(reply.result.instructions, INSTRUCTIONS);
+  assert.doesNotMatch(INSTRUCTIONS, /New sound generation is no longer available/);
+  assert.match(INSTRUCTIONS, /SFXMINT_API_KEY/);
   assert.equal(remote.requests.length, 0, "no network for the handshake");
   await remote.close();
 });
 
-test("without a key tools/list is the bundled library tools, with no network", async () => {
+test("without a key tools/list is the bundled library tools plus local tools, with no network", async () => {
   const remote = await remoteMcp();
   const server = createMcpServer({ origin: remote.origin, apiKey: "" });
   const reply = await server.handle(request(2, "tools/list"));
-  assert.deepEqual(reply.result.tools.map((t) => t.name), ["search_sounds", "get_role_sound", "get_sound", "get_sound_set", "create_listen_page", "get_picks", "check_connect"]);
-  assert.deepEqual(reply.result.tools, LIBRARY_TOOLS);
+  assert.deepEqual(reply.result.tools.map((t) => t.name), ["search_sounds", "search_music", "batch_search_sounds", "get_role_sound", "get_sound", "get_sound_set", "create_listen_page", "get_picks", "check_connect", "get_account", "upload_to_roblox"]);
+  assert.deepEqual(reply.result.tools, [...LIBRARY_TOOLS, ...LOCAL_TOOLS]);
   assert.equal(remote.requests.length, 0);
   await remote.close();
 });
 
 // Directory rule (98eb9324): a description says what its tool does, nothing about other tools or how the model should act.
 test("each tool's description names no other tool and gives no instruction", () => {
-  const described = [...LIBRARY_TOOLS.map((t) => [t.name, t.description]), ...Object.entries(ACCOUNT_DESCRIPTIONS)];
+  const described = [...LIBRARY_TOOLS.map((t) => [t.name, t.description]), ...LOCAL_TOOLS.map((t) => [t.name, t.description]), ...Object.entries(ACCOUNT_DESCRIPTIONS)];
   const names = described.map(([name]) => name);
   for (const [name, description] of described) {
     for (const other of names) if (other !== name) assert.ok(!description.includes(other), `${name} names ${other}`);
@@ -78,21 +82,32 @@ test("each tool's description names no other tool and gives no instruction", () 
   assert.doesNotMatch(JSON.stringify(LIBRARY_TOOLS), /generate_sound/, "no generation among the library tools");
 });
 
-test("with a key the account's tools follow the library tools, in the bundled words, and every call carries the key", async () => {
-  // The remote server's descriptions point at other tools; the bundled ones are listed instead. A tool the package
-  // has no words for yet is left out.
-  const NEW_TOOL = { name: "brand_new_tool", description: "Then call generate_sound", inputSchema: { type: "object", properties: {} } };
+test("with a key known account tools use bundled words, unknown remote tools pass through, and calls carry key + CLI version", async () => {
+  // Known account tools keep the bundled descriptions (directory rule); newly added remote tools
+  // without a local entry pass through with their remote description and inputSchema so older CLI
+  // installs do not hide new server capabilities.
+  const NEW_TOOL = {
+    name: "brand_new_tool",
+    description: "Server-provided description for a future tool",
+    inputSchema: {
+      type: "object",
+      properties: { prompt: { type: "string", description: "Future prompt" } },
+      required: ["prompt"],
+    },
+  };
   const longTools = ["generate_ambience", "generate_music"].map((name) => ({ name, description: "Remote description", inputSchema: { type: "object", properties: { prompt: { type: "string", description: `${name} writing guidance` }, enhance: { type: "boolean" } }, required: ["prompt"] } }));
   const remote = await remoteMcp({ tools: [{ ...LIBRARY_TOOLS[0], description: "Choose get_role_sound instead" }, ...LIBRARY_TOOLS.slice(1), ACCOUNT_TOOL, ...longTools, KIT_TOOL, NEW_TOOL] });
   const server = createMcpServer({ origin: remote.origin, apiKey: KEY });
   const init = await server.handle(request(1, "initialize", { protocolVersion: "2025-06-18" }));
   assert.equal(init.result.instructions, "Remote instructions with generation.");
+  assert.equal(init.result.serverInfo.version, CLI_VERSION);
   const list = await server.handle(request(2, "tools/list"));
-  assert.deepEqual(list.result.tools, [...LIBRARY_TOOLS, bundled(ACCOUNT_TOOL), ...longTools.map(bundled), bundled(KIT_TOOL)]);
+  assert.deepEqual(list.result.tools, [...LIBRARY_TOOLS, bundled(ACCOUNT_TOOL), ...longTools.map(bundled), bundled(KIT_TOOL), NEW_TOOL, ...LOCAL_TOOLS]);
   const [listCall] = remote.requests.filter((r) => r.body.method === "tools/list");
   assert.equal(listCall.method, "POST");
   assert.equal(listCall.path, "/mcp");
   assert.equal(listCall.search.get("via"), "cli");
+  assert.equal(listCall.cliVersion, CLI_VERSION);
   // A second list is served from memory.
   await server.handle(request(3, "tools/list"));
   assert.equal(remote.requests.filter((r) => r.body.method === "tools/list").length, 1);
@@ -105,7 +120,58 @@ test("with a key the account's tools follow the library tools, in the bundled wo
     assert.deepEqual(remote.requests.at(-1).body.params, { name, arguments: args }, "tool and caller-written prompt reach the server unchanged");
   }
   assert.ok(remote.requests.every((r) => r.authorization === `Bearer ${KEY}`));
+  assert.ok(remote.requests.every((r) => r.cliVersion === CLI_VERSION), "every MCP request carries X-SFXMint-Cli-Version");
   await remote.close();
+});
+
+test("tools/list drops malformed remote entries and keeps only the first valid entry per tool name", async () => {
+  const FIRST_NEW = {
+    name: "future_tool",
+    description: "First valid definition",
+    inputSchema: { type: "object", properties: { a: { type: "string" } } },
+  };
+  const DUPE_NEW = {
+    name: "future_tool",
+    description: "Duplicate later definition",
+    inputSchema: { type: "object", properties: { b: { type: "number" } } },
+  };
+  const remote = await remoteMcp({
+    tools: [
+      ...LIBRARY_TOOLS,
+      null,
+      { name: "   ", description: "Blank name", inputSchema: { type: "object", properties: {} } },
+      { name: " padded_name ", description: "Padded name", inputSchema: { type: "object", properties: {} } },
+      { name: "missing_schema", description: "No schema" },
+      { name: "array_schema", description: "Bad schema", inputSchema: [] },
+      { name: "future_tool", description: "Missing schema type before valid entry", inputSchema: {} },
+      { name: "future_tool", description: "Non-object schema type before valid entry", inputSchema: { type: "string" } },
+      { name: "search_sounds", description: "Duplicate library tool", inputSchema: { type: "object", properties: {} } },
+      ACCOUNT_TOOL,
+      { ...ACCOUNT_TOOL, description: "Duplicate known tool", inputSchema: { type: "object", properties: { extra: { type: "string" } } } },
+      FIRST_NEW,
+      DUPE_NEW,
+    ],
+  });
+  const server = createMcpServer({ origin: remote.origin, apiKey: KEY });
+  const list = await server.handle(request(1, "tools/list"));
+  assert.deepEqual(list.result.tools, [...LIBRARY_TOOLS, bundled(ACCOUNT_TOOL), FIRST_NEW, ...LOCAL_TOOLS]);
+  await remote.close();
+});
+
+test("when remote initialize fails for a keyed server, fallback instructions stay accurate even if tools/list succeeds", async () => {
+  const partial = await startServer({
+    "/mcp": (_url, rpc) =>
+      rpc.method === "initialize"
+        ? { status: 503, body: { error: "unavailable" } }
+        : { jsonrpc: "2.0", id: rpc.id, result: { tools: [...LIBRARY_TOOLS, ACCOUNT_TOOL] } },
+  });
+  const server = createMcpServer({ origin: partial.origin, apiKey: KEY });
+  const init = await server.handle(request(1, "initialize", { protocolVersion: "2025-06-18" }));
+  assert.equal(init.result.instructions, INSTRUCTIONS);
+  assert.doesNotMatch(init.result.instructions, /this keyless session/i);
+  const list = await server.handle(request(2, "tools/list"));
+  assert.deepEqual(list.result.tools, [...LIBRARY_TOOLS, bundled(ACCOUNT_TOOL), ...LOCAL_TOOLS]);
+  await partial.close();
 });
 
 test("with a key and SFXMint unreachable, tools/list is the library tools until it answers again", async () => {
@@ -114,17 +180,17 @@ test("with a key and SFXMint unreachable, tools/list is the library tools until 
     "/mcp": (_url, rpc) => (up ? { jsonrpc: "2.0", id: rpc.id, result: { tools: [...LIBRARY_TOOLS, ACCOUNT_TOOL] } } : { status: 503, body: { error: "unavailable" } }),
   });
   const server = createMcpServer({ origin: flaky.origin, apiKey: KEY });
-  assert.deepEqual((await server.handle(request(1, "tools/list"))).result.tools, LIBRARY_TOOLS);
+  assert.deepEqual((await server.handle(request(1, "tools/list"))).result.tools, [...LIBRARY_TOOLS, ...LOCAL_TOOLS]);
   // The fallback is not kept: once the server answers, the account's tools are added.
   up = true;
-  assert.deepEqual((await server.handle(request(2, "tools/list"))).result.tools, [...LIBRARY_TOOLS, bundled(ACCOUNT_TOOL)]);
+  assert.deepEqual((await server.handle(request(2, "tools/list"))).result.tools, [...LIBRARY_TOOLS, bundled(ACCOUNT_TOOL), ...LOCAL_TOOLS]);
   await flaky.close();
 
   const gone = await startServer({});
   const origin = gone.origin;
   await gone.close();
   const offline = createMcpServer({ origin, apiKey: KEY });
-  assert.deepEqual((await offline.handle(request(3, "tools/list"))).result.tools, LIBRARY_TOOLS, "a key adds nothing offline");
+  assert.deepEqual((await offline.handle(request(3, "tools/list"))).result.tools, [...LIBRARY_TOOLS, ...LOCAL_TOOLS], "a key adds nothing offline");
   assert.equal((await offline.handle(request(4, "initialize", {}))).result.instructions, INSTRUCTIONS);
 });
 
@@ -224,8 +290,10 @@ test("`sfxmint mcp` speaks newline-delimited JSON-RPC on stdio and exits when st
   assert.equal(stderr, "", "nothing on stderr");
   assert.equal(lines.length, 5, "one line per reply, none for the notification");
   assert.equal(replies.get(1).result.serverInfo.name, "sfxmint");
+  assert.equal(replies.get(1).result.serverInfo.version, CLI_VERSION);
+  assert.equal(remote.requests[0].cliVersion, CLI_VERSION);
   assert.equal(replies.get(null).error.code, -32700);
-  assert.equal(replies.get(2).result.tools.length, 7);
+  assert.equal(replies.get(2).result.tools.length, LIBRARY_TOOLS.length + LOCAL_TOOLS.length);
   assert.deepEqual(replies.get(3).result, SEARCH_RESULT);
   assert.deepEqual(replies.get(4).result, {});
   await remote.close();

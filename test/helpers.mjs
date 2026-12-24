@@ -51,6 +51,7 @@ export async function startServer(routes) {
       body,
       authorization: req.headers.authorization ?? null,
       userAgent: req.headers["user-agent"] ?? null,
+      cliVersion: req.headers["x-sfxmint-cli-version"] ?? null,
     });
     const handler = routes[url.pathname];
     if (!handler) {
@@ -65,8 +66,8 @@ export async function startServer(routes) {
       return;
     }
     if (value?.status) {
-      res.writeHead(value.status, { "content-type": "application/json" });
-      res.end(JSON.stringify(value.body ?? {}));
+      res.writeHead(value.status, { "content-type": "application/json", ...(value.headers ?? {}) });
+      res.end(value.body === undefined ? "" : JSON.stringify(value.body));
       return;
     }
     res.writeHead(200, { "content-type": "application/json" });

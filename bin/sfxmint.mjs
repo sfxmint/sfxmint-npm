@@ -71,6 +71,10 @@ const HELP = `sfxmint ${version} — free CC0 sound effects for apps and games
   npx sfxmint add --set platformer       a whole kit; takes SFXMINT_API_KEY
   npx sfxmint search "glass break"       free text when no role fits
   npx sfxmint list roles                 browse roles (or: list sets)
+  npx sfxmint tools                      list all live MCP + local tools (token-saving CLI)
+  npx sfxmint help <tool>                show live parameter schema for one tool
+  npx sfxmint guide                      print live server workflow instructions
+  npx sfxmint call <tool> '<json>'       call any live MCP or local tool (compact output; --raw for full)
   npx sfxmint mcp                        the same library as a local MCP server (stdio)
   npx sfxmint roblox-upload assets/sfx   upload local audio to Roblox Open Cloud → SoundConfig.luau
 
@@ -82,6 +86,7 @@ Options
                        re-ranks a role's family by measured acoustics
   --force              replace an existing file with different content
   --json               machine-readable output
+  --raw                print full uncompacted MCP JSON (for: sfxmint call)
   --origin <url>       API origin                 (default: ${DEFAULT_ORIGIN})
 
 Search only
@@ -132,8 +137,113 @@ async function listing(origin, fetcher, what) {
   );
 }
 
+async function readStdinText() {
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+let noticedLatestCli = null;
+function recordLatestCli(v) {
+  if (v) noticedLatestCli = v;
+}
+function flushUpdateNotice() {
+  if (
+    !noticedLatestCli ||
+    !version ||
+    process.env.SFXMINT_INTERNAL === "1" ||
+    process.env.SFXMINT_NO_UPDATE_NOTIFIER === "1"
+  ) {
+    return;
+  }
+  process.stderr.write(
+    `\n  Update available: sfxmint ${version} -> ${noticedLatestCli} (run: npm i -g sfxmint@latest or npx -y sfxmint@latest ...)\n`,
+  );
+  noticedLatestCli = null;
+}
+
 async function main() {
-  const { flags, positional } = parseArgs(process.argv.slice(2));
+  const rawArgv = process.argv.slice(2);
+  if (rawArgv[0] === "call") {
+    const {
+      executeDynamicCall,
+      fetchLiveTools,
+      formatCallOutput,
+      formatToolHelp,
+      parseCallArgv,
+    } = await import("../src/dynamic-cli.mjs");
+    const needsStdin = rawArgv.includes("-") || rawArgv.includes("--stdin");
+    const stdinText = needsStdin ? await readStdinText() : "";
+    const parsed = parseCallArgv(rawArgv.slice(1), { stdinText });
+    const callOrigin = parseOrigin(parsed.control.origin);
+    if (parsed.control.help) {
+      if (!parsed.toolName) {
+        process.stdout.write(HELP);
+        return;
+      }
+      const tools = await fetchLiveTools({
+        origin: callOrigin,
+        internal: process.env.SFXMINT_INTERNAL === "1",
+        version,
+        onLatestVersion: recordLatestCli,
+      });
+      const match = tools.find((t) => t.name === parsed.toolName);
+      if (!match) {
+        throw new Error(`Unknown tool "${parsed.toolName}". Run: sfxmint tools`);
+      }
+      process.stdout.write(
+        parsed.control.json ? `${JSON.stringify(match, null, 2)}\n` : formatToolHelp(match),
+      );
+      flushUpdateNotice();
+      return;
+    }
+    const { result, isError, paramHint, latestCliVersion } = await executeDynamicCall({
+      toolName: parsed.toolName,
+      args: parsed.args,
+      origin: callOrigin,
+      robloxOrigin: parsed.control.robloxOrigin,
+      internal: process.env.SFXMINT_INTERNAL === "1",
+      version,
+    });
+    recordLatestCli(latestCliVersion);
+    process.stdout.write(formatCallOutput(result, { raw: parsed.control.raw }));
+    if (isError) {
+      if (paramHint) process.stderr.write(`\n  ${paramHint.replace(/\n/g, "\n  ")}\n`);
+      process.exitCode = 1;
+    }
+    flushUpdateNotice();
+    return;
+  }
+
+  const { flags, positional } = parseArgs(rawArgv);
+
+  if (positional[0] === "help" && positional[1]) {
+    const { fetchLiveTools, formatToolHelp } = await import("../src/dynamic-cli.mjs");
+    const helpOrigin = parseOrigin(flags.get("origin"));
+    const tools = await fetchLiveTools({
+      origin: helpOrigin,
+      internal: process.env.SFXMINT_INTERNAL === "1",
+      version,
+      onLatestVersion: recordLatestCli,
+    });
+    const name = positional[1];
+    const match = tools.find((t) => t.name === name);
+    if (!match) {
+      const close = tools.filter((t) => t.name.includes(name) || name.includes(t.name)).map((t) => t.name);
+      throw new Error(
+        `Unknown tool "${name}".${close.length ? ` Did you mean: ${close.join(", ")}?` : ""} Run: sfxmint tools`,
+      );
+    }
+    process.stdout.write(
+      flags.has("json")
+        ? `${JSON.stringify({ name: match.name, description: match.description, inputSchema: match.inputSchema }, null, 2)}\n`
+        : formatToolHelp(match),
+    );
+    flushUpdateNotice();
+    return;
+  }
 
   if (flags.has("help") || flags.has("h") || positional[0] === "help") {
     process.stdout.write(HELP);
@@ -152,11 +262,65 @@ async function main() {
 
   const origin = parseOrigin(flags.get("origin"));
 
+  if (command === "tools") {
+    const { fetchLiveTools, formatToolsList, shortDescription } = await import("../src/dynamic-cli.mjs");
+    const tools = await fetchLiveTools({
+      origin,
+      internal: process.env.SFXMINT_INTERNAL === "1",
+      version,
+      onLatestVersion: recordLatestCli,
+    });
+    if (flags.has("json")) {
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            tools: tools.map((t) => ({
+              name: t.name,
+              description: shortDescription(t.description),
+              required: Array.isArray(t.inputSchema?.required) ? t.inputSchema.required : [],
+              local: Boolean(t._local),
+            })),
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      flushUpdateNotice();
+      return;
+    }
+    process.stdout.write(formatToolsList(tools));
+    flushUpdateNotice();
+    return;
+  }
+
+  if (command === "guide") {
+    const { fetchLiveGuide } = await import("../src/dynamic-cli.mjs");
+    const guide = await fetchLiveGuide({
+      origin,
+      internal: process.env.SFXMINT_INTERNAL === "1",
+      version,
+      onLatestVersion: recordLatestCli,
+    });
+    if (flags.has("json")) {
+      process.stdout.write(`${JSON.stringify(guide, null, 2)}\n`);
+      flushUpdateNotice();
+      return;
+    }
+    process.stdout.write(`${guide.instructions}\n`);
+    flushUpdateNotice();
+    return;
+  }
+
   if (command === "mcp") {
     // stdout carries JSON-RPC only from here on.
     const { createMcpServer, serveStdio } = await import("../src/mcp.mjs");
     await serveStdio(
-      createMcpServer({ origin, internal: process.env.SFXMINT_INTERNAL === "1", version }),
+      createMcpServer({
+        origin,
+        robloxOrigin: flags.get("roblox-origin"),
+        internal: process.env.SFXMINT_INTERNAL === "1",
+        version,
+      }),
     );
     return;
   }
@@ -236,7 +400,7 @@ async function main() {
   }
 
   // SFXMINT_INTERNAL=1 keeps maintainer self-tests out of the cli channel.
-  const fetcher = createFetcher({ internal: process.env.SFXMINT_INTERNAL === "1" });
+  const fetcher = createFetcher({ internal: process.env.SFXMINT_INTERNAL === "1", version, origin });
   const asJson = flags.has("json");
 
   if (command === "list") {

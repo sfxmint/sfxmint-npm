@@ -27,6 +27,8 @@ export interface McpServerOptions {
   internal?: boolean;
   /** Reported as `serverInfo.version`. */
   version?: string;
+  /** Roblox Open Cloud API origin override (only https://apis.roblox.com or loopback hosts allowed). */
+  robloxOrigin?: string | URL;
 }
 
 export interface McpServer {

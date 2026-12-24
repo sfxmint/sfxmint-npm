@@ -1,6 +1,6 @@
 # sfxmint
 
-Put free CC0 sound effects into a web app or game by naming the event, not by hunting through a library.
+Put free CC0 sound effects into a web app or game by naming the event, not by hunting through a library — and with an API key, let coding agents generate custom SFX packs, voice/narration, looping ambience, instrumental BGM, and video foley over MCP.
 
 ```bash
 npx sfxmint add coin jump hit
@@ -43,12 +43,18 @@ Safe to import during SSR — every method is inert until it runs in a browser.
 
 ```bash
 npx sfxmint add coin jump hit         # one file per role
-npx sfxmint add --set platformer      # a whole kit; takes SFXMINT_API_KEY (3 sounds a day free; more with download credits)
+npx sfxmint add --set platformer      # a whole kit; takes SFXMINT_API_KEY (see sfxmint.com/pricing for packs)
 npx sfxmint search "glass break"      # free text when no role fits
 npx sfxmint list roles                # browse (or: list sets)
-npx sfxmint mcp                       # the library as a local MCP server (below)
+npx sfxmint tools                     # list all live MCP + local tools (token-saving dynamic CLI)
+npx sfxmint help batch_search_sounds  # inspect live parameter schema for one tool
+npx sfxmint guide                     # print live server workflow instructions
+npx sfxmint call search_sounds '{"q":"coin","limit":3}'  # call any live MCP or local tool (compact output; --raw for full)
+npx sfxmint mcp                       # the library as a local MCP server (stdio)
 npx sfxmint roblox-upload assets/sfx --user <USER_ID>  # upload local SFX to Roblox Open Cloud → SoundConfig.luau
 ```
+
+**Token-saving Dynamic CLI (`tools` / `help` / `guide` / `call`)**: Coding agents that prefer Bash over keeping an MCP server permanently attached can discover and invoke every live remote tool (and local `upload_to_roblox` / local `video_path` upload) on demand with zero idle context overhead. `sfxmint call` accepts inline JSON, `--kebab-case` flags (mapped to `snake_case`), or stdin (`-`), compacts noisy visual arrays (`acoustics.envelope` / `bands`) by default while preserving acoustics metrics, download URLs, SHA-256 hashes, `/listen` guidance, and 429/402 links, and always stays in sync with future server updates.
 
 | Option | |
 |---|---|
@@ -57,6 +63,7 @@ npx sfxmint roblox-upload assets/sfx --user <USER_ID>  # upload local SFX to Rob
 | `--style <style>` | `balanced` (default), `crisp`, `soft`, `spacious` — re-ranks a role's family by measured acoustics |
 | `--force` | replace an existing file that has different content |
 | `--json` | machine-readable output |
+| `--raw` | print full uncompacted MCP JSON (for `sfxmint call`) |
 
 Roles are named by what they are for — `click`, `purchase-success`, `error`, `coin`, `jump`, `explosion`, `dialogue-blip`, `notification` — and aliases work, so `button-click` or `tap` finds `click`. Around 200 of them; `sfxmint list roles` prints the current set.
 
@@ -80,19 +87,24 @@ Every download is checked against the byte count and SHA-256 the API reports; a 
 npx -y sfxmint mcp
 ```
 
-The same library as a local [MCP](https://modelcontextprotocol.io) server over stdio, so Claude Code, Cursor, Cline or any other MCP client can pick cues while it writes your code. Seven tools; searching needs no key, downloads take a free account's key:
+The same library as a local [MCP](https://modelcontextprotocol.io) server over stdio, so Claude Code, Cursor, Cline or any other MCP client can pick cues while it writes your code. Ten library tools plus a local-only Roblox upload tool; searching needs no key, downloads take a free account's key:
 
 | Tool | For |
 |---|---|
 | `get_role_sound` | one named event: `click`, `coin`, `purchase-success`, `error`… |
 | `get_sound_set` | a whole kit for one product, one sound per role |
 | `search_sounds` | a description, hard limits (duration, loop, format), or a gap |
+| `batch_search_sounds` | search 2–25 SFX and BGM cues in one call, with ready-to-use listen-page and gap drafts |
 | `get_sound` | exact file metadata for one slug: URLs, SHA-256, measured acoustics |
-| `create_listen_page` | a page for you to hear about three candidates per event, pick one each and leave notes |
+| `search_music` | search the free CC0 instrumental BGM library by mood, genre, BPM or loop |
+| `get_music_track` | exact file metadata for one free CC0 BGM track: full & loop WAV/MP3 URLs, SHA-256, BPM |
+| `create_listen_page` | a page for you to hear candidates (free SFX, free BGM `bgm:<id>`, or your AI orders `order:<id>[:take]`), pick one each and leave notes |
 | `get_picks` | what you picked on that page, with what each download costs today (with your key) |
 | `check_connect` | after a keyless download was refused with a link and code and you pressed Connect on it: the API key it made on your account |
+| `get_account` | read-only check for remaining library downloads and AI-made sounds on the current key |
+| `upload_to_roblox` | local-only tool: upload local audio files/directories directly to Roblox Open Cloud (`ROBLOX_OPEN_CLOUD_KEY` read strictly from env) and generate `SoundConfig.luau` |
 
-Names, arguments and results are those of the remote server at `https://sfxmint.com/mcp`, which each call goes to; the process just speaks stdio for clients that want a command. It needs Node 20+ and network access to sfxmint.com.
+Remote tools forward to `https://sfxmint.com/mcp`; `upload_to_roblox` and local `video_path` auto-upload for video audio tools run locally in Node 20+.
 
 **Claude Code**
 
@@ -115,12 +127,12 @@ claude mcp add sfxmint -- npx -y sfxmint mcp
 
 On Windows, if the client cannot start `npx` directly, use `"command": "cmd"` with `"args": ["/c", "npx", "-y", "sfxmint", "mcp"]`.
 
-With `"env": { "SFXMINT_API_KEY": "sfx_live_…" }` in that block, every call carries the key. With or without one, only the free library tools are listed. Clients that connect to remote servers can skip the local process and add `https://sfxmint.com/mcp` directly.
+With `"env": { "SFXMINT_API_KEY": "sfx_live_…" }` in that block, every call carries the key and `tools/list` also exposes the account's AI generation and video audio tools. Without a key, only the free library tools are listed. Clients that connect to remote servers can skip the local process and add `https://sfxmint.com/mcp` directly.
 
 ## Honest limits
 
 - **The library is AI-generated** or procedurally synthesized, then loudness-normalized and QC'd. Foley purists will hear it. Nothing is scraped or re-hosted from other libraries.
-- **No music, no voice, no speech.** Sound effects only.
+- **The free CC0 library covers sound effects, ambience, and curated instrumental BGM (`search_music`).** Custom SFX packs, voice/narration/dialogue, custom ambience/BGM, and synchronized video foley are available as paid AI generation tools with `SFXMINT_API_KEY` (or on the website at `/studio`, `/voice`, and `/music`). Sung vocals/lyrics are unsupported for music.
 - **A file check is not a listening check.** The checksum proves you got the bytes the API described. Whether a cue suits your scene is something only a listen in context can tell.
 - **Use has an allowance.** Without a key: 20 lookups and tool calls a day per network, and no downloads. Set `SFXMINT_API_KEY` to a free account's key for 100 calls and 3 different sound downloads a day, the website and the API together (a second format or a retry of one is not counted again); download credits on the account (one a sound, never expiring) go past the limits, one credit a sound in every format. Free downloads are WAV or MP3 alike, counted by sound, not format. Past a limit a file answers `429 download_limit` and a call `429 call_limit`; without a key, the download refusal carries a link and a short code (`/c/<code>`): sign in there and press Connect, and the agent picks up a key for your account (`check_connect`, or the refusal's `poll_url`) to keep in `.env`; the CLI keeps the files it already got, stops, and prints the limit message and what is left. Listening to an MP3 in a browser is never counted (a WAV fetched to listen is a download), and the manifest keeps each file's permanent address, never a signed one.
 - **A set can be short a role, and a role can have no file that passes its checks yet.** Either way the CLI downloads the rest and tells you which event has no file yet, rather than failing the whole kit or leaving you to discover it in production.
@@ -140,7 +152,21 @@ Use `--group <groupId>` for group-owned experiences, and `--dry-run` to preview 
 
 The same library as a remote [MCP server](https://github.com/sfxmint/sfxmint-mcp) (`https://sfxmint.com/mcp`), or a plain [JSON API](https://sfxmint.com/api/docs): search with no key, download with a free one.
 
-**When the library has no fit**, list the sound as missing in your project, or have it made. With `SFXMINT_API_KEY` set, the MCP server also lists `generate_sound` and `get_generation`; `POST https://sfxmint.com/api/v1/orders` does the same over HTTP, and [AI Studio](https://sfxmint.com/studio) on the website. Making a sound uses the AI-made sounds in the account's pack, counted apart from its library downloads: one a take for every 5 seconds started, and a take that fails costs nothing. Takes come as WAV (16-bit stereo, 44.1 kHz, or 48 kHz with `sample_rate: 48000`, same price), MP3 and OGG. Made sounds are not CC0: use them in your own projects, commercial or not, but don't redistribute them as sound files. The `add` and `search` commands never generate; `search` needs no key, `add` downloads with `SFXMINT_API_KEY`, and both send the key only when it is set, so their calls show in your usage.
+**When the library has no fit — or when a project needs voice, BGM, or video foley**, list missing cues in your project, or generate them. With `SFXMINT_API_KEY` set, the MCP server also exposes:
+
+| Tool | For |
+|---|---|
+| `generate_sound` | custom SFX from a description (1–4 takes, auto-trimmed & leveled to -14 LUFS WAV + MP3/OGG) |
+| `generate_sound_pack` | coordinated batch of 2–8 custom SFX in parallel with shared `style_hint` and `sounds.json` manifest |
+| `generate_voice` | speech, narration, voiceovers, announcer callouts, and NPC dialogue up to 800 characters in 70+ languages (presets, custom `voice_description`, or character voice lock via `reference_order_id`) |
+| `generate_voice_pack` | coordinated batch of 2–15 dialogue or narration lines in parallel with shared speaker/voice lock (`reference_order_id`), cumulative `timeline`, and `voice_manifest` |
+| `generate_ambience` | 5–30s continuous environmental sound beds with seamless loop WAV |
+| `generate_music` | ~30s instrumental background music (BGM) with seamless repeating loop WAV |
+| `spot_video_sfx` | analyze a video clip (up to 120s; accepts a local `video_path` ≤5 MB in local MCP mode) to detect sound events and match CC0 library WAVs with timestamps |
+| `generate_video_audio` | generate a frame-synced stereo WAV foley/ambience soundtrack from an uploaded video clip (accepts a local `video_path` ≤95 MB in local MCP mode) |
+| `get_generation` / `get_video_audio` | poll pending generation or video audio jobs for fresh download links |
+
+`POST https://sfxmint.com/api/v1/orders` does SFX/ambience/music generation over HTTP, and [AI Studio](https://sfxmint.com/studio), [Voice](https://sfxmint.com/voice), and [Music](https://sfxmint.com/music) cover the browser workflow. Making audio uses the AI-made sounds in the account's pack or subscription, counted apart from library downloads; a take that fails costs nothing. Made audio is not CC0: use it commercially in your own projects, but don't redistribute it as standalone audio files. The `add` and `search` commands never generate; `search` needs no key, `add` downloads with `SFXMINT_API_KEY`, and both send the key only when it is set, so their calls show in your usage.
 
 ## License
 

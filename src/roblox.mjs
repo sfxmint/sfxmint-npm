@@ -7,8 +7,9 @@
 // to https://apis.roblox.com (never redirected, never sent to sfxmint.com).
 
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, open, readdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { constants as fsConstants } from "node:fs";
+import { mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, join, parse, resolve, sep } from "node:path";
 
 export const ROBLOX_API_ORIGIN = "https://apis.roblox.com";
 export const ROBLOX_MAP_FILE = "roblox-assets.json";
@@ -216,50 +217,69 @@ export async function readRobloxMap(mapPath) {
   return { version: 2, creators: {} };
 }
 
-/** Scans a directory for supported Roblox audio files (non-recursive, sorted, guaranteed unique keys). */
-export async function scanAudioFiles(dir) {
-  const absDir = resolve(dir);
-  const entries = await readdir(absDir, { withFileTypes: true });
-  const manifestByFile = await readSfxManifest(absDir);
-  const files = [];
-
-  for (const ent of entries) {
-    if (!ent.isFile()) continue;
-    const ext = extname(ent.name).toLowerCase();
-    const mime = AUDIO_MIME[ext];
-    if (!mime) continue;
-    const filePath = join(absDir, ent.name);
-    const bytes = await readFile(filePath);
-    if (bytes.length === 0) throw new Error(`${ent.name}: audio file is empty`);
-    if (bytes.length > MAX_AUDIO_BYTES) {
+async function readBoundedAudioFile(filePath, name) {
+  const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
+  const fh = await open(filePath, openFlags);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) throw new Error(`${name}: audio path must be a regular file`);
+    if (st.size === 0) throw new Error(`${name}: audio file is empty`);
+    if (st.size > MAX_AUDIO_BYTES) {
       throw new Error(
-        `${ent.name}: exceeds Roblox's 20 MB audio limit (${(bytes.length / 1024 / 1024).toFixed(1)} MB)`,
+        `${name}: exceeds Roblox's 20 MB audio limit (${(st.size / 1024 / 1024).toFixed(1)} MB)`,
       );
     }
-    const meta = manifestByFile.get(ent.name);
-    const stem = ent.name.slice(0, -ext.length);
-    const baseKey = normalizeKey(meta?.role ?? stem);
-    const displayName = cleanText(meta?.title ?? stem.replace(/[_-]+/g, " "), 50) || baseKey;
-    const descParts = [
-      meta?.license ? `License: ${meta.license}.` : "Uploaded with sfxmint CLI.",
-      meta?.page_url ? `Source: ${meta.page_url}` : "",
-    ].filter(Boolean);
-    files.push({
-      key: baseKey,
-      file: ent.name,
-      filePath: resolve(filePath),
-      ext: ext.slice(1),
-      mime,
-      bytes,
-      sha256: sha256(bytes),
-      displayName,
-      description: cleanText(descParts.join(" "), 1000),
-      sourceUrl: meta?.page_url ?? null,
-      license: meta?.license ?? null,
-    });
+    const cap = MAX_AUDIO_BYTES + 1;
+    const chunks = [];
+    let total = 0;
+    const chunkSize = Math.min(256 * 1024, cap);
+    while (total < cap) {
+      const toRead = Math.min(chunkSize, cap - total);
+      const buf = Buffer.allocUnsafe(toRead);
+      const { bytesRead } = await fh.read(buf, 0, toRead, null);
+      if (bytesRead <= 0) break;
+      chunks.push(bytesRead === toRead ? buf : buf.subarray(0, bytesRead));
+      total += bytesRead;
+    }
+    const bytes = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+    if (bytes.length === 0) throw new Error(`${name}: audio file is empty`);
+    if (bytes.length > MAX_AUDIO_BYTES) {
+      throw new Error(
+        `${name}: exceeds Roblox's 20 MB audio limit (${(bytes.length / 1024 / 1024).toFixed(1)} MB)`,
+      );
+    }
+    return bytes;
+  } finally {
+    await fh.close().catch(() => {});
   }
+}
 
-  files.sort((a, b) => a.file.localeCompare(b.file));
+async function buildAudioItem({ filePath, name, ext, mime, manifestByFile }) {
+  const bytes = await readBoundedAudioFile(filePath, name);
+  const meta = manifestByFile.get(name);
+  const stem = name.slice(0, -ext.length);
+  const baseKey = normalizeKey(meta?.role ?? stem);
+  const displayName = cleanText(meta?.title ?? stem.replace(/[_-]+/g, " "), 50) || baseKey;
+  const descParts = [
+    meta?.license ? `License: ${meta.license}.` : "Uploaded with sfxmint CLI.",
+    meta?.page_url ? `Source: ${meta.page_url}` : "",
+  ].filter(Boolean);
+  return {
+    key: baseKey,
+    file: name,
+    filePath: resolve(filePath),
+    ext: ext.slice(1),
+    mime,
+    bytes,
+    sha256: sha256(bytes),
+    displayName,
+    description: cleanText(descParts.join(" "), 1000),
+    sourceUrl: meta?.page_url ?? null,
+    license: meta?.license ?? null,
+  };
+}
+
+function assignUniqueKeys(files) {
   // Guarantee every file gets a unique Luau key even when 3+ filenames normalize identically.
   const usedKeys = new Set();
   for (const f of files) {
@@ -276,6 +296,95 @@ export async function scanAudioFiles(dir) {
     usedKeys.add(candidate);
   }
   return files;
+}
+
+function commonParentDir(dirs) {
+  if (!dirs.length) return process.cwd();
+  let current = resolve(dirs[0]);
+  const root = parse(current).root;
+  for (let i = 1; i < dirs.length; i++) {
+    const target = resolve(dirs[i]);
+    if (parse(target).root !== root) return process.cwd();
+    while (current !== target && !target.startsWith(current.endsWith(sep) ? current : current + sep)) {
+      const parent = dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  }
+  if (dirname(current) === current) return process.cwd();
+  return current;
+}
+
+/** Scans a directory for supported Roblox audio files (non-recursive, sorted, guaranteed unique keys). */
+export async function scanAudioFiles(dir) {
+  const absDir = resolve(dir);
+  const entries = await readdir(absDir, { withFileTypes: true });
+  const manifestByFile = await readSfxManifest(absDir);
+  const files = [];
+
+  for (const ent of entries) {
+    if (!ent.isFile()) continue;
+    const ext = extname(ent.name).toLowerCase();
+    const mime = AUDIO_MIME[ext];
+    if (!mime) continue;
+    const filePath = join(absDir, ent.name);
+    files.push(await buildAudioItem({ filePath, name: ent.name, ext, mime, manifestByFile }));
+  }
+
+  files.sort((a, b) => a.file.localeCompare(b.file));
+  return assignUniqueKeys(files);
+}
+
+/** Validates and loads an explicit list of local Roblox audio file paths. */
+export async function loadAudioFiles(filePaths) {
+  if (!Array.isArray(filePaths) || filePaths.length === 0) {
+    throw new Error("Provide at least one local audio file path (.mp3, .ogg, .wav, .flac).");
+  }
+  const manifestCache = new Map();
+  const seenPaths = new Set();
+  const files = [];
+  const parentDirs = [];
+
+  for (const raw of filePaths) {
+    if (typeof raw !== "string" || !raw.trim()) {
+      throw new Error("Each entry in files must be a non-empty local file path.");
+    }
+    const absPath = resolve(raw.trim());
+    const pathKey = await canonicalPathKey(absPath);
+    if (seenPaths.has(pathKey)) continue;
+    seenPaths.add(pathKey);
+
+    let st;
+    try {
+      st = await stat(absPath);
+    } catch (err) {
+      if (err?.code === "ENOENT") throw new Error(`Audio file not found: ${raw.trim()}`);
+      throw err;
+    }
+    if (!st.isFile()) {
+      throw new Error(`${raw.trim()}: expected a regular audio file, not a directory.`);
+    }
+    const name = basename(absPath);
+    const ext = extname(name).toLowerCase();
+    const mime = AUDIO_MIME[ext];
+    if (!mime) {
+      throw new Error(`${name}: unsupported audio format "${ext || "(none)"}". Supported formats: .mp3, .ogg, .wav, .flac.`);
+    }
+    const parent = dirname(absPath);
+    parentDirs.push(parent);
+    if (!manifestCache.has(parent)) {
+      manifestCache.set(parent, await readSfxManifest(parent));
+    }
+    files.push(await buildAudioItem({ filePath: absPath, name, ext, mime, manifestByFile: manifestCache.get(parent) }));
+  }
+
+  assignUniqueKeys(files);
+  const uniqueParents = [...new Set(parentDirs)];
+  return {
+    files,
+    baseDir: commonParentDir(uniqueParents),
+    manifestPaths: uniqueParents.map((d) => join(d, "sounds.json")),
+  };
 }
 
 /** Extracts the numeric Roblox asset ID from an Open Cloud Operation response. */
@@ -543,8 +652,10 @@ export function renderSoundConfigLuau(assets) {
  * resuming interrupted operations, locking against concurrent runs, and writing
  * files atomically.
  */
-export async function uploadRobloxDir({
-  dir,
+async function runRobloxUpload({
+  baseDir,
+  files,
+  manifestPaths,
   creator,
   apiKey,
   mapPath,
@@ -559,15 +670,13 @@ export async function uploadRobloxDir({
   onProgress,
 }) {
   const safeOrigin = parseRobloxOrigin(origin instanceof URL ? origin.href : origin);
-  const absDir = resolve(dir);
+  const absDir = resolve(baseDir);
   const resolvedMapPath = resolve(mapPath ?? join(absDir, ROBLOX_MAP_FILE));
   const resolvedLuauPath = luauPath === false ? null : resolve(luauPath ?? join(absDir, ROBLOX_LUAU_FILE));
   const resolvedLockPath = `${resolvedMapPath}.lock`;
-  const resolvedManifestPath = join(absDir, "sounds.json");
 
   const mapKey = await canonicalPathKey(resolvedMapPath);
   const lockKey = await canonicalPathKey(resolvedLockPath);
-  const manifestKey = await canonicalPathKey(resolvedManifestPath);
   const luauKeyPath = resolvedLuauPath ? await canonicalPathKey(resolvedLuauPath) : null;
 
   if (luauKeyPath && luauKeyPath === mapKey) {
@@ -576,16 +685,14 @@ export async function uploadRobloxDir({
   if (luauKeyPath && luauKeyPath === lockKey) {
     throw new Error(`--luau (${resolvedLuauPath}) cannot use the reserved lock file path.`);
   }
-  if (mapKey === manifestKey) {
-    throw new Error(`--map (${resolvedMapPath}) cannot overwrite the SFXMint sounds.json manifest.`);
-  }
-  if (luauKeyPath && luauKeyPath === manifestKey) {
-    throw new Error(`--luau (${resolvedLuauPath}) cannot overwrite the SFXMint sounds.json manifest.`);
-  }
-
-  const files = await scanAudioFiles(absDir);
-  if (!files.length) {
-    throw new Error(`No supported audio files (.mp3, .ogg, .wav, .flac) found in ${absDir}`);
+  for (const manifestPath of manifestPaths) {
+    const manifestKey = await canonicalPathKey(manifestPath);
+    if (mapKey === manifestKey) {
+      throw new Error(`--map (${resolvedMapPath}) cannot overwrite the SFXMint sounds.json manifest.`);
+    }
+    if (luauKeyPath && luauKeyPath === manifestKey) {
+      throw new Error(`--luau (${resolvedLuauPath}) cannot overwrite the SFXMint sounds.json manifest.`);
+    }
   }
 
   for (const f of files) {
@@ -794,4 +901,68 @@ export async function uploadRobloxDir({
   } finally {
     await releaseLock?.();
   }
+}
+
+async function precheckOutputPaths({ baseDir, mapPath, luauPath, manifestPaths = [] }) {
+  const absDir = baseDir ? resolve(baseDir) : null;
+  const resolvedMapPath = mapPath ? resolve(mapPath) : absDir ? resolve(join(absDir, ROBLOX_MAP_FILE)) : null;
+  const resolvedLuauPath = luauPath === false ? null : luauPath ? resolve(luauPath) : absDir ? resolve(join(absDir, ROBLOX_LUAU_FILE)) : null;
+  if (!resolvedMapPath) return;
+  const resolvedLockPath = `${resolvedMapPath}.lock`;
+  const mapKey = await canonicalPathKey(resolvedMapPath);
+  const lockKey = await canonicalPathKey(resolvedLockPath);
+  const luauKeyPath = resolvedLuauPath ? await canonicalPathKey(resolvedLuauPath) : null;
+  if (luauKeyPath && luauKeyPath === mapKey) {
+    throw new Error(`--luau and --map cannot point to the same file (${resolvedMapPath}).`);
+  }
+  if (luauKeyPath && luauKeyPath === lockKey) {
+    throw new Error(`--luau (${resolvedLuauPath}) cannot use the reserved lock file path.`);
+  }
+  for (const manifestPath of manifestPaths) {
+    const manifestKey = await canonicalPathKey(manifestPath);
+    if (mapKey === manifestKey) {
+      throw new Error(`--map (${resolvedMapPath}) cannot overwrite the SFXMint sounds.json manifest.`);
+    }
+    if (luauKeyPath && luauKeyPath === manifestKey) {
+      throw new Error(`--luau (${resolvedLuauPath}) cannot overwrite the SFXMint sounds.json manifest.`);
+    }
+  }
+}
+
+export async function uploadRobloxDir({ dir, ...rest }) {
+  parseRobloxOrigin(rest.origin instanceof URL ? rest.origin.href : rest.origin);
+  const absDir = resolve(dir);
+  await precheckOutputPaths({
+    baseDir: absDir,
+    mapPath: rest.mapPath,
+    luauPath: rest.luauPath,
+    manifestPaths: [join(absDir, "sounds.json")],
+  });
+  const files = await scanAudioFiles(absDir);
+  if (!files.length) {
+    throw new Error(`No supported audio files (.mp3, .ogg, .wav, .flac) found in ${absDir}`);
+  }
+  return runRobloxUpload({
+    baseDir: absDir,
+    files,
+    manifestPaths: [join(absDir, "sounds.json")],
+    ...rest,
+  });
+}
+
+/** Batch-uploads an explicit list of local audio files to Roblox Open Cloud. */
+export async function uploadRobloxFiles({ files: filePaths, ...rest }) {
+  parseRobloxOrigin(rest.origin instanceof URL ? rest.origin.href : rest.origin);
+  await precheckOutputPaths({
+    baseDir: null,
+    mapPath: rest.mapPath,
+    luauPath: rest.luauPath,
+  });
+  const { files, baseDir, manifestPaths } = await loadAudioFiles(filePaths);
+  return runRobloxUpload({
+    baseDir,
+    files,
+    manifestPaths,
+    ...rest,
+  });
 }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createFetcher, parseOrigin, resolveRoles, resolveSet, resolveSearch } from "../src/api.mjs";
+import { CLI_VERSION, CLI_VERSION_HEADER, createFetcher, parseOrigin, resolveRoles, resolveSet, resolveSearch } from "../src/api.mjs";
 import { downloadAll, webBase } from "../src/download.mjs";
 import { startServer, makeSound, sha256 } from "./helpers.mjs";
 
@@ -61,11 +61,106 @@ test("an API key goes to API calls and SFXMint's own files (their daily allowanc
   for (const req of server.requests) {
     const want = req.path.startsWith("/api/") || req.path.startsWith("/dl/") ? `Bearer sfx_live_${"a".repeat(40)}` : null;
     assert.equal(req.authorization, want, `${req.path} authorization`);
+    assert.equal(req.cliVersion, CLI_VERSION, `${req.path} carries X-SFXMint-Cli-Version`);
   }
   server.requests.length = 0;
   await resolveRoles(origin, createFetcher({ apiKey: "" }), ["coin"]);
   assert.ok(server.requests.every((r) => r.authorization === null), "keyless as before");
+  assert.ok(server.requests.every((r) => r.cliVersion === CLI_VERSION), "keyless API calls still carry CLI version");
   await server.close();
+});
+
+test("cross-origin requests (including /api/*, /mcp, /dl/*) and cross-origin 302 redirects never receive Authorization or X-SFXMint-Cli-Version", async () => {
+  const seen = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url: String(url), headers: init?.headers ?? {} });
+    return new Response("ok", { status: 200 });
+  };
+  try {
+    const fetcher = createFetcher({ apiKey: "sfx_live_" + "c".repeat(40), version: "0.3.2" });
+    await fetcher.get(new URL("https://cdn.example.invalid/dl/coin-01.mp3"));
+    await fetcher.get(new URL("https://cdn.example.invalid/audio/coin-01.mp3"));
+    await fetcher.get(new URL("https://evil.invalid/api/v1/roles/coin"));
+    await fetcher.post(new URL("https://evil.invalid/mcp"), { jsonrpc: "2.0", id: 1, method: "ping" }).catch(() => {});
+    await fetcher.get(new URL("https://sfxmint.com/dl/coin-01.mp3"));
+    for (let i = 0; i < 4; i++) {
+      assert.equal(seen[i].headers.Authorization, undefined, `${seen[i].url} must not receive Authorization`);
+      assert.equal(seen[i].headers[CLI_VERSION_HEADER], undefined, `${seen[i].url} must not receive ${CLI_VERSION_HEADER}`);
+    }
+    assert.equal(seen[4].headers.Authorization, `Bearer sfx_live_${"c".repeat(40)}`);
+    assert.equal(seen[4].headers[CLI_VERSION_HEADER], "0.3.2");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // Real two-server HTTP 302/307/308 redirect tests: GET cross-origin strips headers; POST cross-origin is refused.
+  const coin = makeSound("coin-01");
+  const serverB = await startServer({
+    "/dl/coin-01.mp3": coin.body,
+    "/mcp": { jsonrpc: "2.0", id: 1, result: { leaked: true } },
+  });
+  const serverA = await startServer({
+    "/dl/redirect-cross.mp3": { status: 302, headers: { location: `${serverB.origin}/dl/coin-01.mp3` } },
+    "/dl/redirect-same.mp3": { status: 302, headers: { location: "/dl/coin-01.mp3" } },
+    "/dl/coin-01.mp3": coin.body,
+    "/mcp": (url) => ({
+      status: Number(url.searchParams.get("code") || 307),
+      headers: { location: `${serverB.origin}/mcp` },
+    }),
+  });
+  try {
+    const key = "sfx_live_" + "d".repeat(40);
+    const fetcher = createFetcher({ apiKey: key, version: "0.3.2", origin: serverA.origin });
+    const crossBytes = Buffer.from(await (await fetcher.get(new URL("/dl/redirect-cross.mp3", serverA.origin))).arrayBuffer());
+    assert.deepEqual(crossBytes, coin.body);
+    assert.equal(serverA.requests[0].authorization, `Bearer ${key}`);
+    assert.equal(serverA.requests[0].cliVersion, "0.3.2");
+    assert.equal(serverB.requests[0].authorization, null, "cross-origin 302 strips Authorization");
+    assert.equal(serverB.requests[0].cliVersion, null, "cross-origin 302 strips X-SFXMint-Cli-Version");
+
+    // Cross-origin 307/308 on POST /mcp must be refused so JSON-RPC bodies never reach another origin.
+    serverB.requests.length = 0;
+    for (const code of [307, 308]) {
+      await assert.rejects(
+        fetcher.post(new URL(`/mcp?code=${code}`, serverA.origin), { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "generate_sound", arguments: { prompt: "secret prompt" } } }),
+        /Refusing cross-origin redirect for POST \/mcp/,
+      );
+    }
+    assert.equal(serverB.requests.length, 0, "cross-origin 307/308 never forwards POST body to server B");
+
+    // Same-origin 302 preserves both headers.
+    serverA.requests.length = 0;
+    const sameBytes = Buffer.from(await (await fetcher.get(new URL("/dl/redirect-same.mp3", serverA.origin))).arrayBuffer());
+    assert.deepEqual(sameBytes, coin.body);
+    assert.equal(serverA.requests.length, 2);
+    assert.ok(serverA.requests.every((r) => r.authorization === `Bearer ${key}` && r.cliVersion === "0.3.2"));
+  } finally {
+    await serverA.close();
+    await serverB.close();
+  }
+
+  // HTTPS-to-HTTP protocol downgrade redirect is refused before hitting the downgrade target.
+  const downgradeTargets = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const href = String(url);
+    downgradeTargets.push(href);
+    if (href === "https://sfxmint.com/dl/coin-01.mp3") {
+      return new Response(null, { status: 302, headers: { location: "http://cdn.example.invalid/coin-01.mp3" } });
+    }
+    return new Response("unexpected", { status: 200 });
+  };
+  try {
+    const fetcher = createFetcher({ apiKey: "sfx_live_" + "e".repeat(40), version: "0.3.2" });
+    await assert.rejects(
+      fetcher.get(new URL("https://sfxmint.com/dl/coin-01.mp3")),
+      /Refusing HTTPS-to-HTTP redirect/,
+    );
+    assert.deepEqual(downgradeTargets, ["https://sfxmint.com/dl/coin-01.mp3"]);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 test("downloads verified bytes and writes a manifest", async () => {

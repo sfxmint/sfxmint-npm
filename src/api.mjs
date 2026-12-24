@@ -10,9 +10,62 @@
 // hop to `/api/v1/sounds/{slug}`. That keeps integrity checks identical across all branches
 // instead of leaving one of them unverified.
 
+import { readFileSync } from "node:fs";
+
 export const DEFAULT_ORIGIN = "https://sfxmint.com";
 export const FORMATS = ["mp3", "wav", "ogg"];
 export const STYLES = ["balanced", "crisp", "soft", "spacious"];
+export const CLI_VERSION_HEADER = "X-SFXMint-Cli-Version";
+export const CLI_LATEST_HEADER = "X-SFXMint-Cli-Latest";
+
+const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+function parseSemver(raw) {
+  if (typeof raw !== "string") return null;
+  const m = SEMVER_RE.exec(raw.trim());
+  if (!m) return null;
+  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), prerelease: m[4] ?? null };
+}
+
+/** True when `latest` is strictly newer than `current` (ignores invalid strings and prereleases of the same version). */
+export function isNewerSemver(latest, current) {
+  const a = parseSemver(latest);
+  const b = parseSemver(current);
+  if (!a || !b) return false;
+  if (a.major !== b.major) return a.major > b.major;
+  if (a.minor !== b.minor) return a.minor > b.minor;
+  if (a.patch !== b.patch) return a.patch > b.patch;
+  return a.prerelease === null && b.prerelease !== null;
+}
+
+function readPackageVersion() {
+  try {
+    const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    return typeof version === "string" && version.trim() ? version.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export const CLI_VERSION = readPackageVersion();
+
+const SFXMINT_FILE_HOST = /(^|\.)sfxmint\.com$|^localhost$|^127\.0\.0\.1$|^\[::1\]$/;
+const MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+function isTrustedOrigin(url, trustedOrigin) {
+  if (trustedOrigin) return url.origin === trustedOrigin;
+  return SFXMINT_FILE_HOST.test(url.hostname);
+}
+
+function isSfxmintRequest(url, trustedOrigin) {
+  if (!isTrustedOrigin(url, trustedOrigin)) return false;
+  return (
+    url.pathname.startsWith("/api/") ||
+    url.pathname === "/mcp" ||
+    url.pathname.startsWith("/dl/")
+  );
+}
 
 /** Tells SFXMint the request came through this CLI. Changes nothing in the response. */
 const VIA = "cli";
@@ -43,39 +96,107 @@ function apiUrl(origin, path, params = {}, via = VIA) {
   return url;
 }
 
-export function createFetcher({ timeoutMs = 30000, internal = false, apiKey = process.env.SFXMINT_API_KEY } = {}) {
+export function createFetcher({
+  timeoutMs = 30000,
+  internal = false,
+  apiKey = process.env.SFXMINT_API_KEY,
+  version = CLI_VERSION,
+  origin,
+} = {}) {
   const via = internal ? INTERNAL_VIA : VIA;
   const userAgent = internal ? INTERNAL_UA : undefined;
   const key = typeof apiKey === "string" && apiKey.trim() ? apiKey.trim() : null;
-  const state = { requests: 0 };
-  async function send(url, { method = "GET", body, timeout = timeoutMs } = {}) {
+  const cliVersion = typeof version === "string" && version.trim() ? version.trim() : null;
+  const trustedOrigin = origin ? parseOrigin(String(origin)).origin : null;
+  const state = { requests: 0, latestCliVersion: null };
+  async function send(
+    url,
+    { method = "GET", body, contentType, rawBody = false, allowRedirect = true, timeout = timeoutMs } = {},
+  ) {
     state.requests++;
-    const headers = {};
-    if (userAgent) headers["User-Agent"] = userAgent;
-    // API and MCP calls carry the key, and so do SFXMint's own files (/dl/: the key's daily download allowance instead
-    // of the network's); a file on another origin never sees it.
-    if (key && (url.pathname.startsWith("/api/") || url.pathname === "/mcp" || (url.pathname.startsWith("/dl/") && /(^|\.)sfxmint\.com$|^localhost$|^127\.0\.0\.1$/.test(url.hostname)))) {
-      headers.Authorization = `Bearer ${key}`;
+    const initial = url instanceof URL ? url : new URL(String(url));
+    const signal = AbortSignal.timeout(timeout);
+    let currentUrl = initial;
+    let currentMethod = method;
+    let currentBody = body;
+    let res;
+    for (let hop = 0; ; hop++) {
+      const headers = {};
+      if (userAgent) headers["User-Agent"] = userAgent;
+      // Only send auth and CLI version to trusted SFXMint targets, and never forward them after a cross-origin redirect.
+      const sameOrigin = hop === 0 || currentUrl.origin === initial.origin;
+      const sfxmintTarget = sameOrigin && isSfxmintRequest(currentUrl, trustedOrigin);
+      if (cliVersion && sfxmintTarget) {
+        headers[CLI_VERSION_HEADER] = cliVersion;
+      }
+      if (key && sfxmintTarget) {
+        headers.Authorization = `Bearer ${key}`;
+      }
+      if (rawBody && currentBody !== undefined) {
+        if (!Number.isInteger(currentBody?.byteLength) || currentBody.byteLength < 0) {
+          throw new TypeError("Binary upload body must be a Buffer or Uint8Array with a known byteLength.");
+        }
+        headers["Content-Type"] = contentType ?? "application/octet-stream";
+        headers["Content-Length"] = String(currentBody.byteLength);
+        headers.Accept = "application/json";
+      } else if (currentBody !== undefined) {
+        headers["Content-Type"] = "application/json";
+        headers.Accept = "application/json, text/event-stream";
+      }
+      res = await fetch(currentUrl, {
+        method: currentMethod,
+        body: currentBody === undefined ? undefined : rawBody ? currentBody : JSON.stringify(currentBody),
+        signal,
+        headers,
+        redirect: "manual",
+      });
+      if (!REDIRECT_STATUSES.has(res.status)) break;
+      if (!allowRedirect) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`Refusing HTTP ${res.status} redirect for ${currentMethod} ${initial.pathname}`);
+      }
+      const location = res.headers.get("location");
+      if (!location) break;
+      if (hop >= MAX_REDIRECTS) {
+        throw new Error(`Too many redirects for ${initial.pathname}`);
+      }
+      // Drain redirect response body if present before following next hop.
+      await res.body?.cancel().catch(() => {});
+      const nextUrl = new URL(location, currentUrl);
+      if (nextUrl.protocol !== "https:" && nextUrl.protocol !== "http:") {
+        throw new Error(`Refusing redirect to unsupported protocol ${nextUrl.protocol}`);
+      }
+      if (currentUrl.protocol === "https:" && nextUrl.protocol !== "https:") {
+        throw new Error("Refusing HTTPS-to-HTTP redirect");
+      }
+      if (nextUrl.protocol !== "https:" && !LOCAL_HOSTS.includes(nextUrl.hostname)) {
+        throw new Error("HTTPS is required outside localhost");
+      }
+      if (nextUrl.origin !== currentUrl.origin && (currentBody !== undefined || currentMethod !== "GET")) {
+        throw new Error(`Refusing cross-origin redirect for ${currentMethod} ${initial.pathname}`);
+      }
+      currentUrl = nextUrl;
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && currentMethod === "POST")) {
+        currentMethod = "GET";
+        currentBody = undefined;
+      }
     }
-    if (body !== undefined) {
-      headers["Content-Type"] = "application/json";
-      headers.Accept = "application/json, text/event-stream";
+    if (cliVersion && isSfxmintRequest(currentUrl, trustedOrigin)) {
+      const advertised = res.headers?.get?.(CLI_LATEST_HEADER)?.trim();
+      if (advertised && isNewerSemver(advertised, cliVersion)) {
+        state.latestCliVersion = advertised;
+      }
     }
-    const res = await fetch(url, {
-      method,
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeout),
-      headers,
-    });
     if (!res.ok) {
       const reply = await res.json().catch(() => null);
       // A JSON-RPC refusal (429 call_limit, rate_limited) keeps its message: it says what the user can do.
       const rpc = reply?.jsonrpc && reply.error && typeof reply.error === "object" ? reply.error : null;
       const detail = rpc?.message || reply?.message || reply?.error;
       const err = new Error(
-        `HTTP ${res.status} ${url.pathname}${detail ? `: ${detail}` : ""}`,
+        `HTTP ${res.status} ${currentUrl.pathname}${detail ? `: ${detail}` : ""}`,
       );
       err.status = res.status;
+      if (reply && typeof reply === "object") err.body = reply;
       if (rpc) err.remote = rpc;
       throw err;
     }
@@ -85,7 +206,10 @@ export function createFetcher({ timeoutMs = 30000, internal = false, apiKey = pr
   /** A JSON-RPC message to the MCP endpoint, answered with JSON. */
   const post = async (url, body, { timeoutMs: timeout } = {}) =>
     (await send(url, { method: "POST", body, timeout })).json();
-  return { get, post, json: async (url) => (await get(url)).json(), state, via, hasKey: key !== null };
+  /** A raw binary upload to an SFXMint API route, answered with JSON. */
+  const postBinary = async (url, bytes, { contentType, timeoutMs: timeout } = {}) =>
+    (await send(url, { method: "POST", body: bytes, contentType, rawBody: true, allowRedirect: false, timeout })).json();
+  return { get, post, postBinary, json: async (url) => (await get(url)).json(), state, via, hasKey: key !== null };
 }
 
 /** What a limit's answer says to do, without the status line in front of it. */
