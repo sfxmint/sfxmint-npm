@@ -16,7 +16,7 @@ import {
   formatToolsList,
   parseCallArgv,
 } from "../src/dynamic-cli.mjs";
-import { CLI_LATEST_HEADER, isNewerSemver } from "../src/api.mjs";
+import { CLI_LATEST_HEADER, CLI_VERSION, isNewerSemver } from "../src/api.mjs";
 import { startServer } from "./helpers.mjs";
 
 const BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "sfxmint.mjs");
@@ -394,7 +394,7 @@ test("isNewerSemver and X-SFXMint-Cli-Latest print gentle stderr update hint wit
     });
     assert.equal(res.code, 0);
     assert.deepEqual(JSON.parse(res.stdout), { ok: true }, "stdout remains pure JSON");
-    assert.match(res.stderr, /Update available: sfxmint 0\.5\.0 -> 9\.9\.0/);
+    assert.ok(res.stderr.includes(`Update available: sfxmint ${CLI_VERSION} -> 9.9.0`));
 
     const muted = await runCli(["call", "search_sounds", "--q", "coin", "--origin", server.origin], {
       env: { SFXMINT_INTERNAL: "", SFXMINT_NO_UPDATE_NOTIFIER: "1" },

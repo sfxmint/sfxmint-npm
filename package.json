@@ -1,6 +1,6 @@
 {
   "name": "sfxmint",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Free CC0 sound effects library + AI SFX packs, voice, BGM and video foley MCP server for apps, games and coding agents. CLI downloads verified files + Web Audio runtime + Roblox Open Cloud upload.",
   "mcpName": "com.sfxmint/sounds",
   "type": "module",

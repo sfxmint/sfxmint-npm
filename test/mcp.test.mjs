@@ -20,15 +20,22 @@ const SEARCH_RESULT = {
 };
 
 /** A stand-in for https://sfxmint.com/mcp: answers the way the Worker does, and records each call. */
-async function remoteMcp({ tools = [...LIBRARY_TOOLS, ACCOUNT_TOOL, KIT_TOOL] } = {}) {
+async function remoteMcp({ tools = [...LIBRARY_TOOLS, ACCOUNT_TOOL, KIT_TOOL], resources = [{ uri: "sfxmint://capabilities", name: "SFXMint Live Capabilities", mimeType: "application/json" }] } = {}) {
   return startServer({
     "/mcp": (_url, rpc) => {
       const reply = (result) => ({ jsonrpc: "2.0", id: rpc.id, result });
       switch (rpc.method) {
         case "initialize":
-          return reply({ protocolVersion: rpc.params.protocolVersion, capabilities: { tools: {} }, instructions: "Remote instructions with generation." });
+          return reply({ protocolVersion: rpc.params.protocolVersion, capabilities: { tools: {}, resources: {} }, instructions: "Remote instructions with generation." });
         case "tools/list":
           return reply({ tools });
+        case "resources/list":
+          return reply({ resources });
+        case "resources/read":
+          if (rpc.params?.uri === "sfxmint://capabilities") {
+            return reply({ contents: [{ uri: "sfxmint://capabilities", mimeType: "application/json", text: '{"schema_version":"1"}' }] });
+          }
+          return { jsonrpc: "2.0", id: rpc.id, error: { code: -32002, message: "Resource not found" } };
         case "tools/call":
           if (rpc.params.name === "search_sounds") return reply(SEARCH_RESULT);
           if (["generate_sound", "generate_ambience", "generate_music"].includes(rpc.params.name)) {
@@ -50,7 +57,7 @@ test("initialize answers locally with the library instructions when there is no 
   const reply = await server.handle(request(1, "initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } }));
   assert.equal(reply.id, 1);
   assert.equal(reply.result.protocolVersion, "2025-03-26", "echoes the client's version");
-  assert.deepEqual(reply.result.capabilities, { tools: {} });
+  assert.deepEqual(reply.result.capabilities, { tools: {}, resources: {} });
   assert.deepEqual(reply.result.serverInfo, { name: "sfxmint", version: "9.9.9" });
   assert.equal(reply.result.instructions, INSTRUCTIONS);
   assert.doesNotMatch(INSTRUCTIONS, /New sound generation is no longer available/);
@@ -63,7 +70,7 @@ test("without a key tools/list is the bundled library tools plus local tools, wi
   const remote = await remoteMcp();
   const server = createMcpServer({ origin: remote.origin, apiKey: "" });
   const reply = await server.handle(request(2, "tools/list"));
-  assert.deepEqual(reply.result.tools.map((t) => t.name), ["search_sounds", "search_music", "batch_search_sounds", "get_role_sound", "get_sound", "get_sound_set", "create_listen_page", "get_picks", "check_connect", "get_account", "upload_to_roblox"]);
+  assert.deepEqual(reply.result.tools.map((t) => t.name), ["search_sounds", "search_music", "batch_search_sounds", "get_role_sound", "get_sound", "get_sound_set", "create_listen_page", "get_picks", "check_connect", "get_account", "submit_feedback", "upload_to_roblox"]);
   assert.deepEqual(reply.result.tools, [...LIBRARY_TOOLS, ...LOCAL_TOOLS]);
   assert.equal(remote.requests.length, 0);
   await remote.close();
@@ -246,6 +253,19 @@ test("notifications and responses get no reply; unknown methods and bad messages
   assert.deepEqual((await server.handle(request(2, "resources/list"))).result, { resources: [] });
   assert.equal((await server.handle([request(3, "ping")])).error.code, -32600);
   assert.equal((await server.handle("ping")).error.code, -32600);
+});
+
+test("resources/list and resources/read forward live remote MCP resources and fall back cleanly when offline", async () => {
+  const remote = await remoteMcp();
+  const server = createMcpServer({ origin: remote.origin, apiKey: "" });
+  const listed = await server.handle(request(10, "resources/list"));
+  assert.equal(listed.result.resources.length, 1);
+  assert.equal(listed.result.resources[0].uri, "sfxmint://capabilities");
+  const read = await server.handle(request(11, "resources/read", { uri: "sfxmint://capabilities" }));
+  assert.equal(read.result.contents[0].text, '{"schema_version":"1"}');
+  const missing = await server.handle(request(12, "resources/read", { uri: "sfxmint://skills/unknown" }));
+  assert.equal(missing.error.code, -32002);
+  await remote.close();
 });
 
 test("internal mode keeps self-tests out of the cli channel", async () => {
