@@ -150,7 +150,15 @@ Use `--group <groupId>` for group-owned experiences, and `--dry-run` to preview 
 
 ## Also available
 
-The same library as a remote [MCP server](https://github.com/sfxmint/sfxmint-mcp) (`https://sfxmint.com/mcp`), or a plain [JSON API](https://sfxmint.com/api/docs): search with no key, download with a free one.
+The same library as a remote [MCP server](https://github.com/sfxmint/sfxmint-mcp) (`https://sfxmint.com/mcp`, or OAuth 2.1 at `https://sfxmint.com/mcp/oauth`), or a plain [JSON API](https://sfxmint.com/api/docs) with [OpenAPI 3.1](https://sfxmint.com/api/openapi.json): search with no key, download with a free one.
+
+**Zero-AI DSP & 5-Bus Cinema Mixer (0 AI sounds, with `SFXMINT_API_KEY` or OAuth):**
+
+| Tool | For |
+|---|---|
+| `export_video_timeline` | 5-Bus Cinema Audio Mixer & NLE Timeline Exporter — render a broadcast-ready `-14 LUFS / -1 dBFS` stereo master WAV (and optional aligned 5-bus stems via `export_bus_stems`) plus DaVinci Resolve FCPXML, Premiere Pro XML, and Remotion JSON/TSX. Supports `bgm:<track_id>` with automatic `impact_ui` sidechain ducking, `mix_preset` (`shorts_cinema`, `dark_fantasy`, `scifi_action`, `clean_ui`, `dry_raw`), per-cue `hp_hz`/`pitch_semitones`/`reverb_wet`, and 0 extra mixing credits for paid pack/Pro accounts |
+| `layer_sounds` | deterministically mix 2–4 library or owned WAVs with per-layer offset, gain, pitch, trim, and `-16 LUFS` leveling |
+| `derive_variations` | derive 2–4 anti-repetition variations from one WAV at zero AI cost |
 
 **When the library has no fit — or when a project needs voice, BGM, or video foley**, list missing cues in your project, or generate them. With `SFXMINT_API_KEY` set, the MCP server also exposes:
 
@@ -162,8 +170,9 @@ The same library as a remote [MCP server](https://github.com/sfxmint/sfxmint-mcp
 | `generate_voice_pack` | coordinated batch of 2–15 dialogue or narration lines in parallel with shared speaker/voice lock (`reference_order_id`), cumulative `timeline`, and `voice_manifest` |
 | `generate_ambience` | 5–30s continuous environmental sound beds with seamless loop WAV |
 | `generate_music` | ~30s instrumental background music (BGM) with seamless repeating loop WAV |
-| `spot_video_sfx` | analyze a video clip (up to 120s; accepts a local `video_path` ≤5 MB in local MCP mode) to detect sound events and match CC0 library WAVs with timestamps |
+| `spot_video_sfx` | analyze a video clip (up to 120s; accepts a local `video_path` ≤5 MB in local MCP mode) to detect sound events, match CC0 library WAVs with `peak_ms` timestamps, and output `gap_pack_draft` |
 | `generate_video_audio` | generate a frame-synced stereo WAV foley/ambience soundtrack from an uploaded video clip (accepts a local `video_path` ≤95 MB in local MCP mode) |
+| `search_my_sounds` | browse and search your own previously generated sounds, voices, ambience, and BGM with fresh download URLs |
 | `get_generation` / `get_video_audio` | poll pending generation or video audio jobs for fresh download links |
 
 `POST https://sfxmint.com/api/v1/orders` does SFX/ambience/music generation over HTTP, and [AI Studio](https://sfxmint.com/studio), [Voice](https://sfxmint.com/voice), and [Music](https://sfxmint.com/music) cover the browser workflow. Making audio uses the AI-made sounds in the account's pack or subscription, counted apart from library downloads; a take that fails costs nothing. Made audio is not CC0: use it commercially in your own projects, but don't redistribute it as standalone audio files. The `add` and `search` commands never generate; `search` needs no key, `add` downloads with `SFXMINT_API_KEY`, and both send the key only when it is set, so their calls show in your usage.
